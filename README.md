@@ -1,5 +1,37 @@
 # mtrapp
 
+## TLDR
+
+Continuous MTR from many places at once. Agents trace, one server shows routes, latency, loss and changes.
+
+```sh
+git clone https://github.com/rkutsel/mtr-web.git && cd mtr-web
+```
+
+**Just the CLI** (needs Rust)
+
+```sh
+cargo install --path crates/mtr-agent --locked
+mtr-agent trace 1.1.1.1
+```
+
+On Linux, run `sudo setcap cap_net_raw+ep "$(command -v mtr-agent)"` before tracing.
+
+**Full demo** (needs Docker)
+
+```sh
+docker compose -f deploy/docker/compose.stack.yml up -d --build
+```
+
+1. Open <http://127.0.0.1:8080> and log in as `admin` / `demo-change-me`
+2. Agents > Add agent, then copy the join command
+3. Run it in a demo agent, without the leading `sudo`: `docker compose -f deploy/docker/compose.stack.yml exec agent-paris <join command>`
+4. Targets > Add target, enter `1.1.1.1`
+
+Local demo only. For real use see [Production server](#production-server) and [Agents on Linux](#production-agents-on-linux-vms).
+
+## Overview
+
 Distributed MTR (traceroute + ping) monitoring. Small agents run on hosts in
 different networks and continuously trace the paths to the targets you choose.
 A central server collects the results, detects route and latency changes, and
