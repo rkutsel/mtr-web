@@ -1,0 +1,331 @@
+syntax = "proto3";
+
+package mtrapp.v1;
+
+// Agent <-> control plane protocol.
+//
+// Agents always dial out to the server (TCP 443/8443, TLS). The server never
+// connects to an agent. All server -> agent traffic rides on the Session
+// stream that the agent opened.
+//
+// Trust model:
+//   * Enroll is callable with server-side TLS only (no client certificate).
+//     The agent proves itself with a one-time enrollment token and receives a
+//     client certificate signed by the server's internal CA.
+//   * Session requires a client certificate issued by that CA. The agent id is
+//     taken from the certificate (URI SAN "urn:mtrapp:agent:<uuid>"), never
+//     from message fields.
+service AgentService {
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+  rpc Session(stream AgentMessage) returns (stream ServerMessage);
+}
+
+// ---------------------------------------------------------------------------
+// Enrollment
+// ---------------------------------------------------------------------------
+
+message EnrollRequest {
+  // Secret part of the enrollment token, as shown once in the UI.
+  string token = 1;
+  // PKCS#10 CSR (PEM). The server ignores the CSR subject and SANs and
+  // issues its own; only the public key is used.
+  string csr_pem = 2;
+  AgentInfo info = 3;
+}
+
+message EnrollResponse {
+  string agent_id = 1;  // UUID
+  string cert_pem = 2;  // client certificate (leaf only)
+  string ca_pem = 3;    // internal CA certificate
+}
+
+message AgentInfo {
+  string hostname = 1;
+  string version = 2;       // agent crate version
+  string os = 3;            // e.g. "linux"
+  string arch = 4;          // e.g. "x86_64"
+  string region_hint = 5;   // optional free-form label from agent config
+}
+
+// ---------------------------------------------------------------------------
+// Session stream: agent -> server
+// ---------------------------------------------------------------------------
+
+message AgentMessage {
+  oneof msg {
+    Hello hello = 1;                  // must be the first message
+    Heartbeat heartbeat = 2;
+    ConfigAck config_ack = 3;
+    OutboxBatch outbox = 4;
+    AdhocUpdate adhoc_update = 5;
+    QueryResponse query_response = 6;
+    RenewRequest renew_request = 7;
+  }
+}
+
+message Hello {
+  AgentInfo info = 1;
+  uint64 config_version = 2;    // version of the config the agent is running
+  uint64 next_seq = 3;          // seq the agent will assign to its next outbox event
+}
+
+message Heartbeat {
+  int64 sent_at_ms = 1;
+  uint64 uptime_s = 2;
+  uint32 active_targets = 3;
+  uint64 outbox_backlog = 4;    // events not yet acked
+  int64 cert_not_after_ms = 5;
+}
+
+message ConfigAck {
+  uint64 version = 1;
+  // Targets that were rejected by the agent's local safety checks.
+  repeated RejectedTarget rejected = 2;
+}
+
+message RejectedTarget {
+  string target_id = 1;
+  string reason = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Outbox: durable, at-least-once event delivery from agent to server.
+//
+// The agent appends events to its local SQLite outbox with a strictly
+// increasing seq. The first seq of a fresh agent DB is the current wall clock
+// in milliseconds, so an agent whose DB was wiped never reuses an old seq.
+// Gaps are allowed (the agent may drop old run summaries when its outbox is
+// over capacity). It sends events in seq order. The server stores
+// each event idempotently keyed by (agent_id, seq) and replies with
+// OutboxAck{up_to_seq}. The agent may delete everything <= up_to_seq.
+// On (re)connect the server's Welcome.last_seq tells the agent where to
+// resume; the agent resends every event with seq > last_seq.
+// ---------------------------------------------------------------------------
+
+message OutboxBatch {
+  repeated OutboxEvent events = 1;
+}
+
+message OutboxEvent {
+  uint64 seq = 1;
+  int64 created_at_ms = 2;
+  oneof event {
+    RunSummary run_summary = 3;
+    PathObserved path_observed = 4;
+    RouteChange route_change = 5;
+  }
+}
+
+// One scheduled MTR run (N probe rounds) against one target. Small by design:
+// per-hop detail stays on the agent and is fetched with QueryRequest.
+message RunSummary {
+  string target_id = 1;
+  int64 started_at_ms = 2;
+  uint32 duration_ms = 3;
+  string resolved_ip = 4;          // IP actually probed
+  string path_hash = 5;            // matched/stable IP path id ("" if no path)
+  string as_path_hash = 6;
+  bool dest_reached = 7;
+  uint32 hop_count = 8;
+  float loss_pct = 9;              // at destination; 100 when dest_reached is false
+  float rtt_avg_ms = 10;           // 0 (absent) when dest_reached is false
+  float rtt_best_ms = 11;
+  float rtt_worst_ms = 12;
+  float rtt_stdev_ms = 13;
+}
+
+// Sent the first time an agent sees a path (per target) it has not seen before.
+message PathObserved {
+  string target_id = 1;
+  string path_hash = 2;
+  string as_path_hash = 3;
+  repeated PathHop hops = 4;
+  int64 first_seen_at_ms = 5;
+  repeated uint32 as_path = 6;     // collapsed AS path, e.g. [64500, 174, 13335]
+}
+
+message PathHop {
+  uint32 ttl = 1;
+  repeated string addrs = 2;       // empty = no reply at this TTL ("*")
+  repeated uint32 asns = 3;        // parallel to addrs; 0 = unknown
+}
+
+enum ChangeKind {
+  CHANGE_KIND_UNSPECIFIED = 0;
+  CHANGE_KIND_IP_PATH = 1;          // hops changed, AS path unchanged
+  CHANGE_KIND_AS_PATH = 2;          // AS-level path changed
+  CHANGE_KIND_RTT_DEGRADATION = 3;
+  CHANGE_KIND_RTT_RECOVERY = 4;
+  CHANGE_KIND_UNREACHABLE = 5;
+  CHANGE_KIND_REACHABLE = 6;
+}
+
+message RouteChange {
+  string change_id = 1;            // UUID generated by the agent
+  string target_id = 2;
+  int64 at_ms = 3;
+  ChangeKind kind = 4;
+  string from_path_hash = 5;
+  string to_path_hash = 6;
+  bool flapping = 7;
+  // JSON object with kind-specific details, e.g.
+  // {"baseline_rtt_ms": 12.1, "current_rtt_ms": 48.0} or
+  // {"from_as_path": [..], "to_as_path": [..], "changed_ttls": [..]}
+  string details_json = 8;
+}
+
+// ---------------------------------------------------------------------------
+// Session stream: server -> agent
+// ---------------------------------------------------------------------------
+
+message ServerMessage {
+  oneof msg {
+    Welcome welcome = 1;             // always the first message
+    ConfigUpdate config_update = 2;
+    OutboxAck outbox_ack = 3;
+    AdhocRequest adhoc_request = 4;
+    AdhocCancel adhoc_cancel = 5;
+    QueryRequest query_request = 6;
+    RenewResponse renew_response = 7;
+  }
+}
+
+message Welcome {
+  string agent_id = 1;
+  int64 server_time_ms = 2;
+  uint64 last_seq = 3;              // highest seq the server has stored
+}
+
+// Full desired state. The agent replaces its target list with this one.
+message ConfigUpdate {
+  uint64 version = 1;
+  repeated Target targets = 2;
+  AgentSettings settings = 3;
+}
+
+message AgentSettings {
+  uint32 retention_days = 1;        // local SQLite retention for runs/hops
+  uint32 confirm_runs = 2;          // hysteresis for path changes
+  bool allow_private_targets = 3;   // allow RFC1918 etc. (lab use)
+}
+
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_ICMP = 1;
+  PROTOCOL_UDP = 2;
+  PROTOCOL_TCP = 3;
+}
+
+enum MultipathStrategy {
+  MULTIPATH_STRATEGY_UNSPECIFIED = 0;  // treated as PARIS
+  MULTIPATH_STRATEGY_CLASSIC = 1;
+  MULTIPATH_STRATEGY_PARIS = 2;
+  MULTIPATH_STRATEGY_DUBLIN = 3;
+}
+
+enum AddressFamily {
+  ADDRESS_FAMILY_UNSPECIFIED = 0;  // prefer IPv4, fall back to IPv6
+  ADDRESS_FAMILY_IPV4 = 1;
+  ADDRESS_FAMILY_IPV6 = 2;
+}
+
+message Target {
+  string id = 1;                    // UUID
+  string host = 2;                  // hostname or IP literal
+  Protocol protocol = 3;
+  uint32 port = 4;                  // TCP/UDP destination port, 0 = default
+  uint32 interval_s = 5;            // seconds between runs (agent enforces >= 10)
+  uint32 rounds = 6;                // probe rounds per run (like mtr -c), 1..=100
+  uint32 max_ttl = 7;               // 1..=64
+  MultipathStrategy multipath = 8;
+  AddressFamily address_family = 9;
+}
+
+message OutboxAck {
+  uint64 up_to_seq = 1;
+}
+
+// Live, on-demand MTR started from the UI. Streams one AdhocUpdate per round.
+message AdhocRequest {
+  string session_id = 1;            // UUID chosen by the server
+  string host = 2;
+  Protocol protocol = 3;
+  uint32 port = 4;
+  uint32 rounds = 5;                // 1..=100
+  uint32 max_ttl = 6;
+  MultipathStrategy multipath = 7;
+  AddressFamily address_family = 8;
+}
+
+message AdhocCancel {
+  string session_id = 1;
+}
+
+message AdhocUpdate {
+  string session_id = 1;
+  uint32 round = 2;                 // 1-based round just completed
+  repeated HopStat hops = 3;        // cumulative stats so far
+  bool done = 4;
+  string error = 5;                 // non-empty => session failed; done is true
+  string resolved_ip = 6;
+}
+
+message HopStat {
+  uint32 ttl = 1;
+  repeated HopAddr addrs = 2;       // empty = no reply ("*")
+  uint32 sent = 3;
+  uint32 recv = 4;
+  float loss_pct = 5;
+  float last_ms = 6;
+  float best_ms = 7;
+  float avg_ms = 8;
+  float worst_ms = 9;
+  float stdev_ms = 10;
+}
+
+message HopAddr {
+  string ip = 1;
+  string hostname = 2;              // reverse DNS, may be empty
+  uint32 asn = 3;                   // 0 = unknown
+  uint32 replies = 4;
+}
+
+// Server asks the agent for detail that only lives in its local SQLite.
+message QueryRequest {
+  string request_id = 1;
+  oneof query {
+    RunsQuery runs = 2;
+  }
+}
+
+message RunsQuery {
+  string target_id = 1;
+  int64 since_ms = 2;
+  int64 until_ms = 3;
+  uint32 limit = 4;                 // agent caps at 500
+  bool include_hops = 5;
+}
+
+message QueryResponse {
+  string request_id = 1;
+  string error = 2;                 // non-empty => query failed
+  repeated RunDetail runs = 3;
+}
+
+message RunDetail {
+  RunSummary summary = 1;
+  repeated HopStat hops = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Certificate renewal over the authenticated stream.
+// ---------------------------------------------------------------------------
+
+message RenewRequest {
+  string csr_pem = 1;
+}
+
+message RenewResponse {
+  string cert_pem = 1;
+  string error = 2;
+}

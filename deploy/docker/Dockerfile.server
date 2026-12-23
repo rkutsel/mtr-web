@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1.7
+#
+# mtr-server: control plane (gRPC :8443 for agents, REST/SSE/UI :8080).
+#
+# Build from the repository root:
+#   docker build -f deploy/docker/Dockerfile.server -t mtrapp-server .
+# The build context is trimmed by deploy/docker/Dockerfile.server.dockerignore
+# (BuildKit picks it up automatically), so target/ and node_modules/ are not sent.
+
+ARG RUST_IMAGE=rust:1-bookworm
+ARG NODE_IMAGE=node:22-bookworm-slim
+ARG RUNTIME_IMAGE=debian:bookworm-slim
+
+# ---- 1. web UI (embedded into the server binary at compile time) -----------
+FROM ${NODE_IMAGE} AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+# ---- 2. mtr-server ------------------------------------------------------------
+FROM ${RUST_IMAGE} AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+COPY proto proto
+# rust-embed bakes ../../web/dist into the release binary.
+COPY --from=web /src/web/dist web/dist
+RUN --mount=type=cache,id=mtrapp-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=mtrapp-target-server,target=/src/target \
+    cargo build --release --locked -p mtr-server \
+    && install -D target/release/mtr-server /out/mtr-server
+
+# ---- 3. runtime ---------------------------------------------------------------
+FROM ${RUNTIME_IMAGE} AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 mtr \
+    && useradd --system --uid 10001 --gid mtr --no-create-home --shell /usr/sbin/nologin mtr \
+    && install -d -o mtr -g mtr -m 0700 /var/lib/mtr-server
+COPY --from=build /out/mtr-server /usr/local/bin/mtr-server
+
+ENV MTR_DATA_DIR=/var/lib/mtr-server \
+    MTR_HTTP_ADDR=0.0.0.0:8080 \
+    MTR_GRPC_ADDR=0.0.0.0:8443 \
+    RUST_LOG=info,sqlx=warn
+# The internal CA key and the gRPC server certificate live here: keep it.
+VOLUME ["/var/lib/mtr-server"]
+EXPOSE 8080 8443
+USER 10001:10001
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \
+    CMD curl -fsS http://127.0.0.1:8080/healthz >/dev/null || exit 1
+ENTRYPOINT ["/usr/local/bin/mtr-server"]

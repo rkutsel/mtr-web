@@ -1,0 +1,8 @@
+# Used automatically by BuildKit for `docker build -f deploy/docker/Dockerfile.agent .`
+**
+!Cargo.toml
+!Cargo.lock
+!crates/**
+!proto/**
+!deploy/docker/agent-wrapper.sh
+!deploy/docker/agent-entrypoint.sh

@@ -1,0 +1,295 @@
+@import "tailwindcss";
+@import "maplibre-gl/dist/maplibre-gl.css";
+@import "uplot/dist/uPlot.min.css";
+@import "@xyflow/react/dist/style.css";
+
+/*
+ * Design tokens. Colours are CSS variables so canvas/WebGL code can read them
+ * (see lib/theme.ts cssVar) and so dark mode is a single override block.
+ * Light is the default; dark applies via prefers-color-scheme unless the user
+ * forced light, or via [data-theme="dark"].
+ */
+:root {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --surface-3: #e7eaef;
+  --line: #dfe3ea;
+  --line-strong: #c6ccd7;
+  --text: #151a23;
+  --text-muted: #5a6577;
+  --text-faint: #8590a2;
+  --accent: #2459d6;
+  --accent-hover: #1c49b3;
+  --accent-soft: #e6edfc;
+  --accent-fg: #ffffff;
+  --ok: #167a46;
+  --ok-soft: #e1f4e9;
+  --warn: #a86400;
+  --warn-soft: #fdf0d6;
+  --bad: #c3262e;
+  --bad-soft: #fce6e7;
+  --info: #2459d6;
+  --info-soft: #e6edfc;
+  --focus: #2459d6;
+  --shadow: 0 1px 2px rgb(16 24 40 / 0.06), 0 1px 3px rgb(16 24 40 / 0.08);
+  --shadow-lg: 0 12px 32px rgb(16 24 40 / 0.18);
+  --overlay: rgb(15 20 30 / 0.45);
+
+  /* Route-change kinds (timeline, chart markers, badges). */
+  --kind-hop: #b86e00;
+  --kind-as: #7a3fd1;
+  --kind-rtt-bad: #c3262e;
+  --kind-rtt-good: #167a46;
+  --kind-down: #151a23;
+  --kind-up: #1d7fa8;
+
+  /* Hop graph path highlighting. */
+  --path-from: #c3262e;
+  --path-to: #167a46;
+  --path-both: #2459d6;
+  --chart-avg: #2459d6;
+  --chart-band: rgb(36 89 214 / 0.14);
+  --chart-loss: #c3262e;
+  --chart-grid: rgb(90 101 119 / 0.18);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1218;
+  --surface: #161b24;
+  --surface-2: #1c222d;
+  --surface-3: #252c39;
+  --line: #2a3140;
+  --line-strong: #3b4457;
+  --text: #e7eaf0;
+  --text-muted: #a0aabb;
+  --text-faint: #7a8599;
+  --accent: #6e9bff;
+  --accent-hover: #8cb0ff;
+  --accent-soft: #1b2a4d;
+  --accent-fg: #0b1220;
+  --ok: #4cc38a;
+  --ok-soft: #12301f;
+  --warn: #f0b24a;
+  --warn-soft: #382a0d;
+  --bad: #ff7b82;
+  --bad-soft: #3b1619;
+  --info: #6e9bff;
+  --info-soft: #1b2a4d;
+  --focus: #8cb0ff;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.55);
+  --overlay: rgb(0 0 0 / 0.6);
+  --kind-hop: #f0b24a;
+  --kind-as: #b68cf5;
+  --kind-rtt-bad: #ff7b82;
+  --kind-rtt-good: #4cc38a;
+  --kind-down: #e7eaf0;
+  --kind-up: #5fc4ea;
+  --path-from: #ff7b82;
+  --path-to: #4cc38a;
+  --path-both: #6e9bff;
+  --chart-avg: #6e9bff;
+  --chart-band: rgb(110 155 255 / 0.18);
+  --chart-loss: #ff7b82;
+  --chart-grid: rgb(160 170 187 / 0.16);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0e1218;
+    --surface: #161b24;
+    --surface-2: #1c222d;
+    --surface-3: #252c39;
+    --line: #2a3140;
+    --line-strong: #3b4457;
+    --text: #e7eaf0;
+    --text-muted: #a0aabb;
+    --text-faint: #7a8599;
+    --accent: #6e9bff;
+    --accent-hover: #8cb0ff;
+    --accent-soft: #1b2a4d;
+    --accent-fg: #0b1220;
+    --ok: #4cc38a;
+    --ok-soft: #12301f;
+    --warn: #f0b24a;
+    --warn-soft: #382a0d;
+    --bad: #ff7b82;
+    --bad-soft: #3b1619;
+    --info: #6e9bff;
+    --info-soft: #1b2a4d;
+    --focus: #8cb0ff;
+    --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.55);
+    --overlay: rgb(0 0 0 / 0.6);
+    --kind-hop: #f0b24a;
+    --kind-as: #b68cf5;
+    --kind-rtt-bad: #ff7b82;
+    --kind-rtt-good: #4cc38a;
+    --kind-down: #e7eaf0;
+    --kind-up: #5fc4ea;
+    --path-from: #ff7b82;
+    --path-to: #4cc38a;
+    --path-both: #6e9bff;
+    --chart-avg: #6e9bff;
+    --chart-band: rgb(110 155 255 / 0.18);
+    --chart-loss: #ff7b82;
+    --chart-grid: rgb(160 170 187 / 0.16);
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--text);
+  --color-muted: var(--text-muted);
+  --color-faint: var(--text-faint);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-fg: var(--accent-fg);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --shadow-card: var(--shadow);
+  --shadow-pop: var(--shadow-lg);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* One consistent, visible focus ring for every interactive element. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+code,
+kbd,
+samp,
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  font-variant-numeric: tabular-nums;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton {
+  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 50%, var(--surface-2) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+  border-radius: 6px;
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.pop-in {
+  animation: pop-in 0.14s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton,
+  .pop-in {
+    animation: none;
+  }
+}
+
+dialog::backdrop {
+  background: var(--overlay);
+}
+
+/* ---- uPlot ---- */
+.uplot,
+.uplot * {
+  font-family: var(--font-sans);
+}
+.u-legend {
+  display: none;
+}
+.u-select {
+  background: var(--accent-soft);
+  opacity: 0.6;
+}
+
+/* ---- MapLibre ---- */
+.maplibregl-ctrl-attrib {
+  font-size: 10px;
+}
+.agent-marker {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  border: 2px solid var(--surface);
+  box-shadow: 0 0 0 1px var(--line-strong), var(--shadow);
+  cursor: pointer;
+  padding: 0;
+}
+.agent-marker[data-online="true"] {
+  background: var(--ok);
+}
+.agent-marker[data-online="false"] {
+  background: var(--bad);
+}
+
+/* ---- React Flow ---- */
+.react-flow {
+  --xy-background-color: transparent;
+  --xy-edge-stroke-default: var(--line-strong);
+}
+.react-flow__attribution {
+  display: none;
+}

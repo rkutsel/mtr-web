@@ -1,0 +1,18 @@
+[package]
+name = "mtr-core"
+description = "Pure logic for mtrapp: path model, hashing, route-change detection, target safety"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+hex.workspace = true
+ipnet.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest = "1"

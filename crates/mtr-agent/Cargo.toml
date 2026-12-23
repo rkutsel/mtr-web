@@ -1,0 +1,47 @@
+[package]
+name = "mtr-agent"
+description = "mtrapp probe agent: scheduled MTR runs, local SQLite history, route-change detection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mtr-agent"
+path = "src/main.rs"
+
+[dependencies]
+mtr-core.workspace = true
+mtr-proto.workspace = true
+
+anyhow.workspace = true
+base64.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+clap.workspace = true
+futures.workspace = true
+hex.workspace = true
+prost.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tokio-util.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+gethostname = "1"
+hickory-resolver = "0.26"
+rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+trippy-core = "=0.13.0"
+x509-parser = "0.18"
+
+[dev-dependencies]
+tempfile = "3"

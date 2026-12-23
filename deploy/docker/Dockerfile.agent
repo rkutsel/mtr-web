@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1.7
+#
+# mtr-agent: probe agent. Runs as uid 10001 and needs only CAP_NET_RAW.
+#
+# Build from the repository root:
+#   docker build -f deploy/docker/Dockerfile.agent -t mtrapp-agent .
+#
+# Capability model (why there are two binaries and a wrapper):
+#   A non-root container user does NOT receive the container's NET_RAW capability
+#   (Docker/containerd only put it in the bounding set), and Docker cannot set
+#   ambient capabilities. So the image carries the binary twice:
+#     mtr-agent-raw  with file capability cap_net_raw+ep (privileged raw sockets)
+#     mtr-agent      plain binary
+#   /usr/local/bin/mtr-agent is a wrapper that picks the raw one only when
+#   CAP_NET_RAW is in the bounding set and no_new_privs is off. Otherwise exec of a
+#   +ep file fails with EPERM (or the capability is silently ignored), so the wrapper
+#   runs the plain binary. That binary has no raw sockets, and on Linux unprivileged ICMP
+#   does not work either (trippy-core 0.13 limitation), so such a container can only trace
+#   TCP (destination hop). Keep CAP_NET_RAW and leave no-new-privileges off.
+
+ARG RUST_IMAGE=rust:1-bookworm
+ARG RUNTIME_IMAGE=debian:bookworm-slim
+
+FROM ${RUST_IMAGE} AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+COPY proto proto
+RUN --mount=type=cache,id=mtrapp-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=mtrapp-target-agent,target=/src/target \
+    cargo build --release --locked -p mtr-agent \
+    && install -D target/release/mtr-agent /out/mtr-agent
+
+FROM ${RUNTIME_IMAGE} AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libcap2-bin \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 mtr \
+    && useradd --system --uid 10001 --gid mtr --no-create-home --shell /usr/sbin/nologin mtr \
+    && install -d -o mtr -g mtr -m 0700 /var/lib/mtr-agent
+COPY --from=build /out/mtr-agent /usr/local/libexec/mtr-agent/mtr-agent
+COPY --from=build /out/mtr-agent /usr/local/libexec/mtr-agent/mtr-agent-raw
+COPY deploy/docker/agent-wrapper.sh /usr/local/bin/mtr-agent
+COPY deploy/docker/agent-entrypoint.sh /usr/local/bin/mtr-agent-entrypoint
+RUN chmod 0755 /usr/local/bin/mtr-agent /usr/local/bin/mtr-agent-entrypoint \
+    && setcap cap_net_raw+ep /usr/local/libexec/mtr-agent/mtr-agent-raw \
+    && getcap /usr/local/libexec/mtr-agent/mtr-agent-raw
+
+ENV MTR_AGENT_DATA_DIR=/var/lib/mtr-agent
+# Identity (private key, certificate) and the local SQLite history live here.
+VOLUME ["/var/lib/mtr-agent"]
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/mtr-agent-entrypoint"]
+CMD ["run"]

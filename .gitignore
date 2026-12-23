@@ -1,0 +1,47 @@
+# Rust build output
+/target/
+/target-*/
+
+# Runtime state. The server's default MTR_DATA_DIR (./data/server) holds the
+# internal CA key, the gRPC server key and admin-password.txt. The agent's
+# default data dir (./data/agent) holds its identity key and agent.db. Both
+# are relative to wherever the binary was started, not to the repo root.
+/data/
+**/data/server/
+**/data/agent/
+admin-password.txt
+*.db
+*.db-shm
+*.db-wal
+
+# Key material. Nothing like this is tracked; tests generate keys at run time.
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Environment files with secrets
+.env
+.env.*
+!.env.example
+
+# Web build and test output
+node_modules/
+/web/dist/
+test-results/
+playwright-report/
+coverage/
+
+# Logs
+*.log
+
+# Claude Code: session worktrees and personal settings
+/.claude/worktrees/
+.claude/settings.local.json
+CLAUDE.local.md
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store

@@ -1,0 +1,53 @@
+# mtrapp probe agent.
+#
+# Install:  cp mtr-agent /usr/local/bin/ && cp this file /etc/systemd/system/
+#
+# 1. Enroll FIRST, as root, with the default data dir (the join command from the UI:
+#    Agents > Add agent), then `systemctl daemon-reload && systemctl enable --now mtr-agent`.
+#    The service only runs an already enrolled agent; without an identity it exits.
+#    The agent creates its identity directory with mode 0700.
+# 2. DynamicUser + StateDirectory=mtr-agent: systemd migrates /var/lib/mtr-agent to
+#    /var/lib/private/mtr-agent (symlinked back), owned by the transient user.
+# 3. Private/internal targets are refused by default. To allow them, add a drop-in:
+#      systemctl edit mtr-agent
+#      [Service]
+#      Environment=MTR_AGENT_ALLOW_PRIVATE_TARGETS=true
+# 4. AmbientCapabilities=CAP_NET_RAW gives raw sockets (ICMP/UDP/TCP with full hops) to
+#    the unprivileged dynamic user and works together with NoNewPrivileges=yes.
+#
+# Full install steps: "Production agents on Linux VMs" in the top-level README.md.
+#
+[Unit]
+Description=mtrapp probe agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=mtr-agent
+Environment=MTR_AGENT_DATA_DIR=/var/lib/mtr-agent
+ExecStart=/usr/local/bin/mtr-agent run --log-format json
+Restart=always
+RestartSec=5
+
+# Raw sockets for ICMP/UDP/TCP tracing without running as root.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

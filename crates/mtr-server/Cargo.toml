@@ -1,0 +1,57 @@
+[package]
+name = "mtr-server"
+description = "mtrapp control plane: agent gRPC endpoint, REST/SSE API, web UI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "mtr_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mtr-server"
+path = "src/main.rs"
+
+[dependencies]
+mtr-core.workspace = true
+mtr-proto.workspace = true
+
+anyhow.workspace = true
+thiserror.workspace = true
+async-stream.workspace = true
+base64.workspace = true
+chrono.workspace = true
+clap.workspace = true
+futures.workspace = true
+hex.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tokio-util.workspace = true
+tonic.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+
+argon2 = "0.6"
+axum = { version = "0.8", features = ["macros"] }
+axum-extra = { version = "0.12", features = ["cookie", "typed-header"] }
+mime_guess = "2"
+rcgen = { version = "0.14", features = ["pem", "x509-parser"] }
+rust-embed = "8.14"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "json", "uuid", "chrono", "tls-rustls-ring-webpki"] }
+tower = "0.5"
+tower-http = { version = "0.7", features = ["trace", "compression-gzip", "set-header", "timeout", "limit"] }
+time = "0.3"
+x509-parser = { version = "0.18", features = ["verify"] }
+
+[dev-dependencies]
+tempfile = "3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }

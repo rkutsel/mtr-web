@@ -1,0 +1,16 @@
+# Used automatically by BuildKit for `docker build -f deploy/docker/Dockerfile.server .`
+# Everything is excluded except what the web and server builds read.
+**
+!Cargo.toml
+!Cargo.lock
+!crates/**
+!proto/**
+!web/package.json
+!web/package-lock.json
+!web/index.html
+!web/tsconfig.json
+!web/vite.config.ts
+!web/playwright.config.ts
+!web/public/**
+!web/src/**
+!web/e2e/**
