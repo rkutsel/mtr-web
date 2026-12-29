@@ -1,4 +1,4 @@
-# mtrapp
+# Distributed MTR
 
 ## TLDR
 
