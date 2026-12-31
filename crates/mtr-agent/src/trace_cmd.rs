@@ -149,6 +149,8 @@ pub async fn run(args: TraceArgs, cancel: CancellationToken) -> Result<()> {
     let observation = prober
         .trace(ProbeRequest {
             target_id: "local".to_string(),
+            flow_key: "local".to_string(),
+            first_sequence: None,
             ip,
             protocol: params.protocol,
             port: params.port,

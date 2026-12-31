@@ -198,34 +198,73 @@ pub async fn insert(
 /// What the Session handshake needs to authenticate an agent.
 #[derive(Debug, sqlx::FromRow)]
 pub struct AuthInfo {
-    /// Serial of the only certificate that may open a Session.
+    /// Serial of the certificate in use.
     pub cert_serial: String,
+    /// Serial of a renewed certificate the agent has not connected with yet.
+    pub pending_cert_serial: Option<String>,
     /// `active` or `disabled`.
     pub status: String,
 }
 
-/// Current serial and status of an agent.
+/// Certificate serials and status of an agent.
 pub async fn auth_info(pool: &PgPool, id: Uuid) -> Result<Option<AuthInfo>, sqlx::Error> {
-    sqlx::query_as("SELECT cert_serial, status FROM agents WHERE id = $1")
+    sqlx::query_as("SELECT cert_serial, pending_cert_serial, status FROM agents WHERE id = $1")
         .bind(id)
         .fetch_optional(pool)
         .await
 }
 
-/// Stores a renewed certificate.
-pub async fn set_certificate(
+/// Stores a renewed certificate as pending. The current one stays valid until
+/// the agent connects with the new one (see [`promote_certificate`]), because
+/// the reply that carries it may never arrive.
+pub async fn set_pending_certificate(
     pool: &PgPool,
     id: Uuid,
     serial: &str,
     not_after: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE agents SET cert_serial = $2, cert_not_after = $3 WHERE id = $1")
-        .bind(id)
-        .bind(serial)
-        .bind(not_after)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "UPDATE agents SET pending_cert_serial = $2, pending_cert_not_after = $3 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(serial)
+    .bind(not_after)
+    .execute(pool)
+    .await?;
     Ok(())
+}
+
+/// Makes the pending certificate the current one, which revokes the previous
+/// one. Returns whether `serial` is now current; a concurrent connection may
+/// have promoted it first.
+pub async fn promote_certificate(
+    pool: &PgPool,
+    id: Uuid,
+    serial: &str,
+) -> Result<bool, sqlx::Error> {
+    let promoted = sqlx::query(
+        "UPDATE agents SET cert_serial = pending_cert_serial,
+                cert_not_after = pending_cert_not_after,
+                pending_cert_serial = NULL, pending_cert_not_after = NULL
+          WHERE id = $1 AND pending_cert_serial = $2 AND status = 'active'",
+    )
+    .bind(id)
+    .bind(serial)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1;
+    if promoted {
+        return Ok(true);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agents
+                         WHERE id = $1 AND cert_serial = $2 AND status = 'active')",
+    )
+    .bind(id)
+    .bind(serial)
+    .fetch_one(pool)
+    .await
 }
 
 /// What an agent tells us when its Session starts.

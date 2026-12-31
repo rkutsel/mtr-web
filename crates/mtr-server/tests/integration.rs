@@ -376,6 +376,7 @@ async fn full_agent_lifecycle() {
     assert_eq!(request.rounds, 3);
     assert_eq!(request.port, 443);
     assert_eq!(request.protocol, pb::Protocol::Tcp as i32);
+    assert_eq!(request.flow_key, "", "no target probes this port");
 
     let mut live = http.sse(&format!("/api/v1/mtr/{sid}/events")).await;
     session.send(adhoc_update(&sid, 1, false, "")).await;
@@ -545,19 +546,24 @@ async fn full_agent_lifecycle() {
         key: new_key,
     };
 
-    // The old certificate is superseded (its serial no longer matches).
-    assert!(
-        common::session_refused(&env, &agent).await,
-        "old certificate must be refused"
-    );
+    // The reply may get lost, so the old certificate works until the new one is used.
+    let mut old = agent.session(&env).await.expect("old certificate");
+    old.expect_welcome().await;
+    let replaced = session.closed().await;
+    assert!(replaced.is_some_and(|s| s.code() == tonic::Code::Aborted));
 
     // The renewed one resumes where the server left off and replaces the old stream.
     let mut resumed = renewed_agent.session(&env).await.expect("renewed session");
     let welcome = resumed.expect_welcome().await;
     assert_eq!(welcome.last_seq, 104);
     assert_eq!(welcome.agent_id, agent.id.to_string());
-    let replaced = session.closed().await;
+    let replaced = old.closed().await;
     assert!(replaced.is_some_and(|s| s.code() == tonic::Code::Aborted));
+    // Using the new certificate revoked the old one.
+    assert!(
+        common::session_refused(&env, &agent).await,
+        "old certificate must be refused"
+    );
 
     // --- disabling an agent ----------------------------------------------------------------------
     let patched = http

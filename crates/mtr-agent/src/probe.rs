@@ -34,6 +34,12 @@ pub struct ProbeRequest {
     /// Id stored in the resulting observation (target id, or session id for
     /// ad-hoc traces).
     pub target_id: String,
+    /// What the flow identity is derived from: the target id, also for an
+    /// ad-hoc trace of a scheduled target.
+    pub flow_key: String,
+    /// First sequence number, or Trippy's default. Traces that share a flow and
+    /// run at the same moment need separate ranges to tell their replies apart.
+    pub first_sequence: Option<u16>,
     /// The already-resolved, already-safety-checked destination.
     pub ip: IpAddr,
     /// Probe protocol.
@@ -309,14 +315,38 @@ enum RunFailure {
 }
 
 /// The flow identity of a target: Trippy's trace identifier (the ICMP echo
-/// id) and, for UDP, the source port. It is derived from the target id alone,
+/// id) and, for UDP, the source port. It is derived from the flow key alone,
 /// so every run of a target uses the same flow and load-balancing routers keep
 /// it on the same path. Two targets can share a value; that only matters when
 /// they are probed at the same moment, and replies are still told apart by
 /// sequence number.
-fn flow_id(target_id: &str) -> u16 {
-    let digest = Sha256::digest(target_id.as_bytes());
+fn flow_id(flow_key: &str) -> u16 {
+    let digest = Sha256::digest(flow_key.as_bytes());
     u16::from_be_bytes([digest[0], digest[1]])
+}
+
+/// First sequence number of ad-hoc traces.
+const ADHOC_SEQUENCE_BASE: u16 = 1024;
+/// Sequence numbers reserved per ad-hoc trace: 100 rounds of 64 hops plus the
+/// 512 numbers Trippy accepts beyond the start of a round.
+const ADHOC_SEQUENCE_RANGE: u16 = 8192;
+
+/// First sequence number of the ad-hoc trace in `slot`. The ranges stay below
+/// 33434, where scheduled runs start.
+pub fn adhoc_first_sequence(slot: u16) -> u16 {
+    ADHOC_SEQUENCE_BASE + slot * ADHOC_SEQUENCE_RANGE
+}
+
+/// Whether simultaneous traces of one flow can be told apart by their sequence
+/// range. TCP and classic UDP use the sequence number as source port, so they
+/// have no fixed flow to share. Dublin over IPv6 sends the sequence relative to
+/// its start, so separate ranges look the same on the wire.
+pub fn can_share_flow(protocol: Proto, multipath: Multipath, ip: IpAddr) -> bool {
+    match (protocol, multipath) {
+        (Proto::Icmp, _) | (Proto::Udp, Multipath::Paris) => true,
+        (Proto::Udp, Multipath::Dublin) => ip.is_ipv4(),
+        (Proto::Udp, Multipath::Classic) | (Proto::Tcp, _) => false,
+    }
 }
 
 /// First port of the ephemeral range used as UDP source port.
@@ -355,7 +385,7 @@ fn run_once(
     rounds_done: &AtomicU32,
 ) -> Result<State, RunFailure> {
     let rounds = NonZeroUsize::new(req.rounds.max(1) as usize);
-    let flow = flow_id(&req.target_id);
+    let flow = flow_id(&req.flow_key);
     let protocol = match req.protocol {
         Proto::Icmp => TProto::Icmp,
         Proto::Udp => TProto::Udp,
@@ -366,7 +396,7 @@ fn run_once(
         Multipath::Paris => TMultipath::Paris,
         Multipath::Dublin => TMultipath::Dublin,
     };
-    let tracer = Builder::new(req.ip)
+    let mut builder = Builder::new(req.ip)
         .privilege_mode(privilege)
         .protocol(protocol)
         .multipath_strategy(strategy)
@@ -377,7 +407,11 @@ fn run_once(
         // Keep every RTT of the run (one per round and hop at most): the
         // standard deviation is computed from them, see `sample_stddev_ms`.
         .max_samples(req.rounds.max(1) as usize)
-        .max_flows(4)
+        .max_flows(4);
+    if let Some(first) = req.first_sequence {
+        builder = builder.initial_sequence(first);
+    }
+    let tracer = builder
         .build()
         .map_err(|e| RunFailure::Failed(e.to_string()))?;
 
@@ -663,6 +697,38 @@ mod tests {
     }
 
     #[test]
+    fn adhoc_sequence_ranges_never_overlap() {
+        use mtr_core::safety::limits;
+        // One probe per hop and round, plus the window Trippy accepts.
+        let used = u16::try_from(limits::MAX_ROUNDS * limits::MAX_TTL).expect("fits") + 512;
+        let slots = u16::try_from(limits::MAX_ADHOC_CONCURRENT_PER_AGENT).expect("fits");
+        for slot in 0..slots {
+            let end = adhoc_first_sequence(slot) + used;
+            let next = if slot + 1 < slots {
+                adhoc_first_sequence(slot + 1)
+            } else {
+                33434 // where scheduled runs start
+            };
+            assert!(
+                end <= next,
+                "slot {slot} ends at {end}, next starts at {next}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_flows_separable_by_sequence_are_shared() {
+        let v4: IpAddr = "192.0.2.1".parse().expect("ip");
+        let v6: IpAddr = "2001:db8::1".parse().expect("ip");
+        assert!(can_share_flow(Proto::Icmp, Multipath::Classic, v6));
+        assert!(can_share_flow(Proto::Udp, Multipath::Paris, v6));
+        assert!(can_share_flow(Proto::Udp, Multipath::Dublin, v4));
+        assert!(!can_share_flow(Proto::Udp, Multipath::Dublin, v6));
+        assert!(!can_share_flow(Proto::Udp, Multipath::Classic, v4));
+        assert!(!can_share_flow(Proto::Tcp, Multipath::Paris, v4));
+    }
+
+    #[test]
     fn udp_source_ports_stay_in_the_ephemeral_range() {
         for flow in [0, 1, 16383, 16384, 40000, u16::MAX] {
             let port = udp_source_port(flow);
@@ -744,6 +810,8 @@ mod tests {
         let prober = TrippyProber::new(PrivilegeMode::Unprivileged);
         let req = ProbeRequest {
             target_id: "t".into(),
+            flow_key: "t".into(),
+            first_sequence: None,
             ip: "192.0.2.1".parse().expect("ip"),
             protocol: Proto::Udp,
             port: 0,
@@ -828,6 +896,8 @@ mod tests {
         let seen2 = Arc::clone(&seen);
         let req = ProbeRequest {
             target_id: "t".into(),
+            flow_key: "t".into(),
+            first_sequence: None,
             ip: "10.9.9.9".parse().expect("ip"),
             protocol: Proto::Icmp,
             port: 0,

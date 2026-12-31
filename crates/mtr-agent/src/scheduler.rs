@@ -478,6 +478,8 @@ async fn run_target_once(
         .prober
         .trace(ProbeRequest {
             target_id: spec.id.clone(),
+            flow_key: spec.id.clone(),
+            first_sequence: None,
             ip,
             protocol: spec.protocol,
             port: spec.port,

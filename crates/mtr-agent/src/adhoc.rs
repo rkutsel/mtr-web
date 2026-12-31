@@ -16,22 +16,29 @@ use tokio_util::sync::CancellationToken;
 
 use crate::asn::AsnResolver;
 use crate::convert::hop_stat;
-use crate::probe::{ProbeError, ProbeRequest, Prober, RoundCallback};
+use crate::probe::{
+    ProbeError, ProbeRequest, Prober, RoundCallback, adhoc_first_sequence, can_share_flow,
+};
 use crate::resolve::resolve_host;
 
 /// Outgoing half of the current session stream.
 pub type Outgoing = mpsc::Sender<pb::AgentMessage>;
 
+/// A running session.
+struct Running {
+    cancel: CancellationToken,
+    /// Selects the sequence range, unique among running sessions.
+    slot: u16,
+}
+
 /// Tracks running ad-hoc sessions and enforces the concurrency limit.
 pub struct AdhocManager {
     prober: Arc<dyn Prober>,
     asn: Arc<AsnResolver>,
-    sessions: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    sessions: Arc<Mutex<HashMap<String, Running>>>,
 }
 
-fn lock(
-    m: &Mutex<HashMap<String, CancellationToken>>,
-) -> MutexGuard<'_, HashMap<String, CancellationToken>> {
+fn lock(m: &Mutex<HashMap<String, Running>>) -> MutexGuard<'_, HashMap<String, Running>> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -56,6 +63,7 @@ impl AdhocManager {
     pub fn start(&self, req: pb::AdhocRequest, policy: SafetyPolicy, out: Outgoing) {
         let session_id = req.session_id.clone();
         let cancel = CancellationToken::new();
+        let slot;
         {
             let mut sessions = lock(&self.sessions);
             let refusal = if sessions.contains_key(&session_id) {
@@ -75,28 +83,37 @@ impl AdhocManager {
                 });
                 return;
             }
-            sessions.insert(session_id.clone(), cancel.clone());
+            slot = (0..)
+                .find(|s| sessions.values().all(|r| r.slot != *s))
+                .unwrap_or_default();
+            sessions.insert(
+                session_id.clone(),
+                Running {
+                    cancel: cancel.clone(),
+                    slot,
+                },
+            );
         }
         let prober = Arc::clone(&self.prober);
         let asn = Arc::clone(&self.asn);
         let sessions = Arc::clone(&self.sessions);
         tokio::spawn(async move {
-            run_session(req, policy, out, prober, asn, cancel).await;
+            run_session(req, policy, out, prober, asn, cancel, slot).await;
             lock(&sessions).remove(&session_id);
         });
     }
 
     /// Cancels one session; no further updates are sent for it.
     pub fn cancel(&self, session_id: &str) {
-        if let Some(token) = lock(&self.sessions).get(session_id) {
-            token.cancel();
+        if let Some(running) = lock(&self.sessions).get(session_id) {
+            running.cancel.cancel();
         }
     }
 
     /// Cancels every session (the stream they report on is gone).
     pub fn cancel_all(&self) {
-        for token in lock(&self.sessions).values() {
-            token.cancel();
+        for running in lock(&self.sessions).values() {
+            running.cancel.cancel();
         }
     }
 }
@@ -148,6 +165,7 @@ async fn run_session(
     prober: Arc<dyn Prober>,
     asn: Arc<AsnResolver>,
     cancel: CancellationToken,
+    slot: u16,
 ) {
     let session_id = req.session_id.clone();
     let prepared = tokio::select! {
@@ -162,6 +180,12 @@ async fn run_session(
         }
     };
     let resolved_ip = ip.to_string();
+    let share = can_share_flow(params.protocol, params.multipath, ip);
+    let flow_key = if share && !req.flow_key.is_empty() {
+        req.flow_key.clone()
+    } else {
+        session_id.clone()
+    };
 
     let (round_tx, mut round_rx) = mpsc::unbounded_channel::<(u32, Vec<HopObservation>)>();
     let on_round: RoundCallback = Arc::new(move |round, hops| {
@@ -169,6 +193,8 @@ async fn run_session(
     });
     let trace = tokio::spawn(prober.trace(ProbeRequest {
         target_id: session_id.clone(),
+        flow_key,
+        first_sequence: share.then(|| adhoc_first_sequence(slot)),
         ip,
         protocol: params.protocol,
         port: params.port,
@@ -301,6 +327,7 @@ mod tests {
             max_ttl: 30,
             multipath: pb::MultipathStrategy::Paris as i32,
             address_family: pb::AddressFamily::Unspecified as i32,
+            flow_key: String::new(),
         }
     }
 
@@ -348,6 +375,49 @@ mod tests {
         .await
         .expect("session cleaned up");
         assert!(rx.try_recv().is_err(), "nothing after the done update");
+    }
+
+    #[tokio::test]
+    async fn follows_the_flow_of_its_target_with_a_separate_sequence_range() {
+        let prober = FakeProber::with_delay(Duration::from_millis(100));
+        let m = manager(prober.clone());
+        let (tx, mut rx) = mpsc::channel(64);
+        let with_key = |id: &str, protocol: pb::Protocol| pb::AdhocRequest {
+            flow_key: "target-1".into(),
+            protocol: protocol as i32,
+            ..request(id, "10.1.2.3", 1)
+        };
+        m.start(with_key("a", pb::Protocol::Icmp), LAB, tx.clone());
+        m.start(with_key("b", pb::Protocol::Icmp), LAB, tx.clone());
+        for _ in 0..2 {
+            assert!(next_update(&mut rx).await.done);
+        }
+        {
+            let requests = prober.requests.lock().expect("lock");
+            assert!(requests.iter().all(|r| r.flow_key == "target-1"));
+            let mut first: Vec<_> = requests.iter().map(|r| r.first_sequence).collect();
+            first.sort_unstable();
+            assert_eq!(first, [Some(1024), Some(1024 + 8192)]);
+        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while m.active() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("sessions cleaned up");
+
+        // No flow to share: TCP, or no matching target.
+        m.start(with_key("c", pb::Protocol::Tcp), LAB, tx.clone());
+        m.start(request("d", "10.1.2.3", 1), LAB, tx);
+        for _ in 0..2 {
+            assert!(next_update(&mut rx).await.done);
+        }
+        let requests = prober.requests.lock().expect("lock");
+        let by_id = |id: &str| requests.iter().find(|r| r.target_id == id).expect("traced");
+        assert_eq!(by_id("c").flow_key, "c");
+        assert_eq!(by_id("c").first_sequence, None);
+        assert_eq!(by_id("d").flow_key, "d");
     }
 
     #[tokio::test]

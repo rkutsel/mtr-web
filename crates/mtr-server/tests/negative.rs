@@ -6,7 +6,9 @@ mod common;
 use common::{Agent, AgentSession, Env, new_key, session_refused};
 use hyper::StatusCode;
 use mtr_proto::v1 as pb;
+use mtr_proto::v1::agent_message::Msg as Out;
 use mtr_proto::v1::agent_service_client::AgentServiceClient;
+use mtr_proto::v1::server_message::Msg as In;
 use rcgen::{CertificateParams, DnType, SanType};
 use serde_json::json;
 use tonic::Code;
@@ -208,6 +210,115 @@ async fn certificate_serial_must_match_the_stored_one() {
         .await
         .expect("change serial");
     assert!(session_refused(&env, &agent).await, "wrong serial");
+    env.finish().await;
+}
+
+/// Renews over `session` and returns the agent with its new certificate.
+async fn renew(session: &mut AgentSession, agent: &common::Agent) -> common::Agent {
+    let key = common::new_key();
+    session
+        .send(Out::RenewRequest(pb::RenewRequest {
+            csr_pem: common::csr_pem(&key),
+        }))
+        .await;
+    let renewed = session
+        .next_matching("RenewResponse", |m| match m {
+            In::RenewResponse(r) => Ok(r),
+            other => Err(other),
+        })
+        .await;
+    assert!(renewed.error.is_empty(), "renew failed: {}", renewed.error);
+    common::Agent {
+        id: agent.id,
+        cert_pem: renewed.cert_pem,
+        key,
+    }
+}
+
+#[tokio::test]
+async fn a_lost_renewal_reply_does_not_lock_the_agent_out() {
+    let env = Env::start().await;
+    env.login().await;
+    let agent = env.enroll("probe-1").await;
+
+    // The agent never sees this certificate and comes back with its old one.
+    let mut s = agent.session(&env).await.expect("session");
+    s.expect_welcome().await;
+    let lost = renew(&mut s, &agent).await;
+    drop(s);
+    let mut s = agent.session(&env).await.expect("old certificate works");
+    s.expect_welcome().await;
+
+    // A disabled agent cannot start using a pending certificate.
+    let url = format!("/api/v1/agents/{}", agent.id);
+    let r = env.http.patch(&url, &json!({"status": "disabled"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert!(session_refused(&env, &lost).await, "disabled agent");
+    let r = env.http.patch(&url, &json!({"status": "active"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+
+    // Renewing again replaces the lost certificate, which must not work any
+    // more. (Set directly: renewals are limited to one a minute.)
+    sqlx::query("UPDATE agents SET pending_cert_serial = 'deadbeef' WHERE id = $1")
+        .bind(agent.id)
+        .execute(env.pool())
+        .await
+        .expect("change pending serial");
+    assert!(session_refused(&env, &lost).await, "superseded certificate");
+    let mut s = agent.session(&env).await.expect("old certificate works");
+    s.expect_welcome().await;
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn live_mtr_follows_the_flow_of_the_matching_target() {
+    let env = Env::start().await;
+    env.login().await;
+    let http = &env.http;
+    let agent = env.enroll("probe-1").await;
+    let other = env.enroll("probe-2").await;
+    let mut session = agent.session(&env).await.expect("session");
+    session.expect_welcome().await;
+
+    let mut ids = Vec::new();
+    for body in [
+        json!({"host": "Example.com"}),
+        json!({"host": "example.com", "protocol": "udp", "multipath": "dublin"}),
+        json!({"host": "example.com", "protocol": "udp", "multipath": "paris"}),
+        json!({"host": "off.example.com", "enabled": false}),
+        json!({"host": "other.example.com", "all_agents": false, "agent_ids": [other.id]}),
+    ] {
+        let r = http.post("/api/v1/targets", &body).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+        ids.push(r.json()["id"].as_str().expect("id").to_owned());
+    }
+
+    for (host, protocol, port, want) in [
+        ("example.com", "icmp", None, ids[0].as_str()),
+        ("example.com", "udp", None, ids[2].as_str()),
+        ("example.com", "udp", Some(5000), ""),
+        ("off.example.com", "icmp", None, ""),
+        ("other.example.com", "icmp", None, ""),
+    ] {
+        let r = http
+            .post(
+                "/api/v1/mtr",
+                &json!({"agent_ids": [agent.id], "host": host, "protocol": protocol, "port": port}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+        let request = session
+            .next_matching("AdhocRequest", |m| match m {
+                In::AdhocRequest(r) => Ok(r),
+                other => Err(other),
+            })
+            .await;
+        assert_eq!(request.flow_key, want, "{host} {protocol} {port:?}");
+        let r = http
+            .delete(&format!("/api/v1/mtr/{}", request.session_id))
+            .await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT);
+    }
     env.finish().await;
 }
 

@@ -2,7 +2,8 @@
 //!
 //! `Enroll` works over server-side TLS only; `Session` additionally requires
 //! a client certificate issued by the internal CA, whose URI SAN identifies
-//! the agent and whose serial must match the one stored for it.
+//! the agent and whose serial must match the current or pending one stored
+//! for it.
 
 pub mod convert;
 mod enroll;
@@ -52,16 +53,32 @@ impl AgentApi {
             tracing::warn!(peer = ?request.remote_addr(), error = %err, "client certificate rejected");
             denied()
         })?;
-        let info = agents::auth_info(&self.state.ingest_pool, identity.agent_id)
+        let db_error = |err: sqlx::Error| {
+            tracing::error!(error = %err, "agent lookup failed");
+            Status::unavailable("database unavailable")
+        };
+        let pool = &self.state.ingest_pool;
+        let info = agents::auth_info(pool, identity.agent_id)
             .await
-            .map_err(|err| {
-                tracing::error!(error = %err, "agent lookup failed");
-                Status::unavailable("database unavailable")
-            })?
+            .map_err(db_error)?
             .ok_or_else(denied)?;
-        if info.cert_serial != identity.serial || info.status != "active" {
+        let current = info.cert_serial == identity.serial;
+        let pending = info.pending_cert_serial.as_deref() == Some(identity.serial.as_str());
+        if info.status != "active" || !(current || pending) {
             tracing::warn!(agent_id = %identity.agent_id, "stale certificate or inactive agent");
             return Err(denied());
+        }
+        // The first connection with a renewed certificate proves the agent
+        // has it: only now is the previous one revoked.
+        if !current {
+            if !agents::promote_certificate(pool, identity.agent_id, &identity.serial)
+                .await
+                .map_err(db_error)?
+            {
+                tracing::warn!(agent_id = %identity.agent_id, "renewed certificate was superseded");
+                return Err(denied());
+            }
+            tracing::info!(agent_id = %identity.agent_id, serial = %identity.serial, "renewed certificate in use");
         }
         Ok(identity.agent_id)
     }

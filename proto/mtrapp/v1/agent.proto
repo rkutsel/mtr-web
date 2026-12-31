@@ -255,6 +255,9 @@ message AdhocRequest {
   uint32 max_ttl = 6;
   MultipathStrategy multipath = 7;
   AddressFamily address_family = 8;
+  // Id of the scheduled target this trace corresponds to, so that it probes
+  // the same flow and load balancers keep it on the same path. Empty = none.
+  string flow_key = 9;
 }
 
 message AdhocCancel {
