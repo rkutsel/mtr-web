@@ -591,6 +591,13 @@ seconds.
    start-up and are forward-only. Agents reconnect on their own and replay their
    outbox.
 
+To go back, stop the new server and start the previous release. If the newer
+database is safe for it, it starts, logs a warning, and only the newer features
+are missing. If not, it refuses to start and says so: start the newer release
+again, or restore the backup from step 1. Releases without migration
+`0004_schema_compat.sql` always refuse a newer database, so going back to one of
+those needs the backup.
+
 Migration `0002_hardening.sql` rebuilds the primary key of `route_changes` and
 creates three indexes on `route_changes`, `paths` and `run_summaries`. These
 statements take locks, so on large tables writes block until they finish. Run

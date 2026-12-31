@@ -3,7 +3,7 @@ import "uplot/dist/uPlot.min.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RouteChange, SeriesPoint } from "../api/types";
 import { useEffectiveTheme } from "../hooks/useEffectiveTheme";
-import { KIND_META } from "../lib/changes";
+import { KIND_META, kindMeta } from "../lib/changes";
 import { assignPathColors, withAlpha } from "../lib/color";
 import { formatAbsolute, formatMs, formatPct, shortHash } from "../lib/format";
 import { isZoomed, partialMarks, pathSegments, reachLabelAt, toChartData, toMarkers, type ChangeMarker, type ChartData, type PathSegment } from "../lib/series";
@@ -209,7 +209,7 @@ function interactionPlugin(live: { current: Live }): uPlot.Plugin {
           return;
         }
         if (marker) {
-          const meta = KIND_META[marker.kind];
+          const meta = kindMeta(marker.kind);
           addLine(`${meta.label}${marker.flapping ? " (flapping)" : ""}`, true);
           addLine(formatAbsolute(new Date(marker.x * 1000).toISOString()));
           addLine("Click to inspect");
