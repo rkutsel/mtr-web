@@ -957,6 +957,7 @@ async fn deleting_a_target_with_many_rows_completes() {
     let env = Env::start().await;
     let s = seed(&env).await;
     let (a, t) = (s.agent.id, s.target_id);
+    // Not the REST pool: its statement timeout can end this insert on a slow machine.
     sqlx::query(
         "INSERT INTO run_summaries (agent_id, seq, target_id, started_at, duration_ms, resolved_ip,
                                     path_hash, as_path_hash, dest_reached, hop_count, loss_pct, rtt_avg_ms)
@@ -965,7 +966,7 @@ async fn deleting_a_target_with_many_rows_completes() {
     )
     .bind(a)
     .bind(t)
-    .execute(env.pool())
+    .execute(env.ingest_pool())
     .await
     .expect("bulk insert");
     insert_path(env.pool(), a, t, "p", Utc::now()).await;

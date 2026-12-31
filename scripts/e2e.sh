@@ -9,6 +9,10 @@
 # The admin password is the caller's MTR_ADMIN_PASSWORD when set; otherwise the
 # server generates one and the script reads it from <data dir>/admin-password.txt.
 #
+# MTR_E2E_PRIVILEGE_MODE sets the agent's --privilege-mode (default: unprivileged).
+# On Linux use "privileged" after `sudo setcap cap_net_raw+ep target/debug/mtr-agent`
+# and pass --skip-build, because a rebuild drops the capability.
+#
 # Requires: docker (compose), curl, jq, python3, cargo, npm.
 set -euo pipefail
 
@@ -22,7 +26,7 @@ for arg in "$@"; do
     --keep-running) KEEP_RUNNING=1 ;;
     --skip-build) SKIP_BUILD=1 ;;
     -h | --help)
-      sed -n '2,12p' "${BASH_SOURCE[0]}"
+      sed -n '2,16p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     *)
@@ -45,6 +49,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/mtrapp-e2e.XXXXXX")"
 JAR="$WORK/cookies.txt"
 SERVER_BIN="$ROOT/target/debug/mtr-server"
 AGENT_BIN="$ROOT/target/debug/mtr-agent"
+PRIVILEGE_MODE="${MTR_E2E_PRIVILEGE_MODE:-unprivileged}"
 
 free_port() {
   python3 - <<'PY'
@@ -317,8 +322,8 @@ fi
 api GET /enrollment-tokens
 check "token shows one use" test "$(body | jq -r --arg id "$TOKEN_ID" '.[] | select(.id==$id) | .uses')" = 1
 
-log "Run agent (unprivileged)"
-"$AGENT_BIN" run --privilege-mode unprivileged --allow-private-targets \
+log "Run agent (${PRIVILEGE_MODE})"
+"$AGENT_BIN" run --privilege-mode "$PRIVILEGE_MODE" --allow-private-targets \
   --data-dir "$AGENT_DIR" >"$WORK/agent.log" 2>&1 &
 AGENT_PID=$!
 PIDS+=("$AGENT_PID")

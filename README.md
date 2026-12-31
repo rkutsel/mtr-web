@@ -349,10 +349,11 @@ scripts/linux-check.sh
 |---|---|
 | `cargo test --workspace` | Rust unit and integration tests. The server tests need the dev Postgres from step 2. They connect to `postgres://mtr:mtr@localhost:5433/mtr` unless you set `MTR_TEST_DATABASE_URL`, and create and drop their own databases there. |
 | `npm run e2e` | Playwright browser tests against the built UI with a mocked API. |
-| `scripts/e2e.sh` | Real server, real agent, real Postgres on one machine. Needs Docker. |
+| `scripts/e2e.sh` | Real server, real agent, real Postgres on one machine. Needs Docker. On Linux the agent needs raw sockets, see the notes at the top of the script. |
 | `scripts/linux-check.sh` | Builds the Docker images, runs the demo stack, enrolls and traces, and boots the systemd unit in a container. Flags: `--skip-build`, `--no-systemd`, `--strict` (fail on known limitations), `--keep`. Removes what it creates. |
 
-There is no CI config. For a dependency advisory scan run
+CI (`.github/workflows/ci.yml`) runs all of these except `scripts/linux-check.sh` on
+every pull request and on `main`. For a dependency advisory scan run
 `cargo install cargo-audit && cargo audit`.
 
 ## Production server
