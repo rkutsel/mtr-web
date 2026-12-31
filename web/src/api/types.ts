@@ -194,6 +194,38 @@ export type NewUser = { username: string; role: Role };
 export type UserPatch = { role?: Role; disabled?: boolean };
 /** The password is shown once; the server keeps only a hash. */
 export type CreatedUser = { user: User; password: string };
+export type AuditAction =
+  | "sign_in"
+  | "sign_in_failed"
+  | "password_changed"
+  | "password_change_failed"
+  | "password_reset"
+  | "user_created"
+  | "user_updated"
+  | "token_created"
+  | "token_revoked"
+  | "agent_enrolled"
+  | "agent_updated"
+  | "agent_deleted"
+  | "target_created"
+  | "target_updated"
+  | "target_deleted";
+export type AuditEntry = {
+  id: number;
+  at: string;
+  /** Null when nobody was signed in; `actor` then says what it was. */
+  actor_id: string | null;
+  actor: string;
+  ip: string | null;
+  /** An {@link AuditAction}, or one this version does not know. */
+  action: string;
+  subject_id: string | null;
+  subject: string | null;
+  /** `changes` maps each changed field to its old and new value. */
+  details: { changes?: Record<string, [unknown, unknown]>; [key: string]: unknown };
+};
+export type AuditQuery = { q?: string; action?: AuditAction; since?: string };
+export type AuditPage = { entries: AuditEntry[]; next_cursor: number | null };
 export type PasswordChange = { current_password: string; new_password: string };
 
 export type Settings = {

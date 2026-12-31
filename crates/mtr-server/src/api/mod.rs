@@ -7,6 +7,7 @@
 
 mod adhoc;
 mod agents;
+mod audit;
 mod auth;
 mod meta;
 mod sse;
@@ -34,7 +35,8 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::db::users::Role;
+use crate::db::audit::Actor;
+use crate::db::users::{Role, SessionUser};
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::web::{self, WebSource};
@@ -103,6 +105,27 @@ impl FromRequestParts<AppState> for ClientIp {
     ) -> Result<Self, Self::Rejection> {
         let peer = peer_ip(parts);
         Ok(Self(state.trusted_proxies.client_ip(peer, &parts.headers)))
+    }
+}
+
+/// The signed-in user as the audit log names them. Only behind the session check.
+impl FromRequestParts<AppState> for Actor {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let user = parts
+            .extensions
+            .get::<SessionUser>()
+            .ok_or_else(|| ApiError::internal("no session user on this route"))?;
+        let peer = peer_ip(parts);
+        Ok(Self {
+            id: Some(user.id),
+            name: user.username.clone(),
+            ip: Some(state.trusted_proxies.client_ip(peer, &parts.headers)),
+        })
     }
 }
 
@@ -181,6 +204,7 @@ pub fn router(state: AppState, web: WebSource) -> Router {
         .route("/agents/{id}", patch(agents::patch).delete(agents::delete))
         .route("/enrollment-tokens", get(tokens::list).post(tokens::create))
         .route("/enrollment-tokens/{id}", delete(tokens::revoke))
+        .route("/audit", get(audit::list))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", patch(users::patch))
         .route("/users/{id}/password", post(users::reset_password))

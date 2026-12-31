@@ -49,6 +49,8 @@ pub struct Shared {
     pub shutdown: CancellationToken,
     /// Per-IP limiter of login attempts.
     pub login_limiter: FailureLimiter,
+    /// Bounds how many failed sign-ins the audit table takes in total.
+    pub audit_failures: KeyedBuckets<()>,
     /// Per-IP limiter of enrollments with an invalid token.
     pub enroll_limiter: FailureLimiter,
     /// A valid hash verified for unknown users, so that login timing does not

@@ -10,10 +10,13 @@ use axum::response::Response;
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest, Sha256};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{ClientIp, ForwardedHttps, J};
+use crate::db::audit::{self, Action, Actor, Subject};
 use crate::db::users::{self, Role, SessionUser};
 use crate::error::{ApiError, ApiResult};
 use crate::password;
@@ -94,6 +97,7 @@ fn begin_attempt(state: &AppState, ip: IpAddr) -> ApiResult<()> {
 /// `password_hash`; `None` when the password has changed since.
 async fn start_session(
     state: &AppState,
+    conn: &mut PgConnection,
     jar: CookieJar,
     user_id: Uuid,
     password_hash: &str,
@@ -102,9 +106,41 @@ async fn start_session(
     let token = password::random_token(32);
     let expires = Utc::now() + chrono::Duration::hours(i64::from(state.config.session_ttl_hours));
     let hash = token_hash(&token);
-    let created =
-        users::create_session(&state.pool, &hash, user_id, password_hash, expires).await?;
+    let created = users::create_session(conn, &hash, user_id, password_hash, expires).await?;
     Ok(created.then(|| jar.add(session_cookie(state, token, https))))
+}
+
+/// Records a wrong password. A flood of attempts from many addresses must not
+/// fill the database: past the limit only the server log gets the entry.
+async fn record_failure(
+    state: &AppState,
+    actor: &Actor,
+    action: Action,
+    subject: Subject<'_>,
+    reason: &str,
+) -> ApiResult<()> {
+    let details = json!({"reason": reason});
+    if state.audit_failures.try_take(&()) {
+        let tx = state.pool.begin().await?;
+        audit::commit(tx, actor, action, subject, details).await?;
+    } else {
+        audit::log(None, actor, action, subject, &details);
+    }
+    Ok(())
+}
+
+/// Records a refused login and returns the answer, which never says why.
+async fn refuse_login(
+    state: &AppState,
+    ip: IpAddr,
+    subject: Subject<'_>,
+    reason: &str,
+) -> ApiError {
+    let actor = Actor::other("not signed in", Some(ip));
+    match record_failure(state, &actor, Action::SignInFailed, subject, reason).await {
+        Ok(()) => ApiError::InvalidCredentials,
+        Err(err) => err,
+    }
 }
 
 /// `POST /auth/login`.
@@ -125,14 +161,33 @@ pub(super) async fn login(
     let valid = password::verify(req.password, hash)
         .await
         .ok_or(ApiError::Busy)?;
-    let Some(user) = user.filter(|_| valid) else {
-        return Err(ApiError::InvalidCredentials);
+    let Some(user) = user else {
+        // The name is not recorded: it may be a password typed into the wrong field.
+        return Err(refuse_login(&state, ip, None, "unknown username").await);
     };
+    let subject = Some((user.id, user.username.as_str()));
+    if !valid {
+        return Err(refuse_login(&state, ip, subject, "wrong password").await);
+    }
     state.login_limiter.clear(ip);
 
-    let jar = start_session(&state, jar, user.id, &user.password_hash, https)
-        .await?
-        .ok_or(ApiError::InvalidCredentials)?;
+    let mut tx = state.pool.begin().await?;
+    let started = start_session(&state, &mut tx, jar, user.id, &user.password_hash, https).await?;
+    let Some(jar) = started else {
+        drop(tx);
+        let reason = if user.disabled {
+            "user is disabled"
+        } else {
+            "account changed during sign-in"
+        };
+        return Err(refuse_login(&state, ip, subject, reason).await);
+    };
+    let actor = Actor {
+        id: Some(user.id),
+        name: user.username.clone(),
+        ip: Some(ip),
+    };
+    audit::commit(tx, &actor, Action::SignIn, None, json!({})).await?;
     Ok((
         jar,
         Json(UserBody {
@@ -164,7 +219,7 @@ pub(super) async fn change_password(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
     ForwardedHttps(https): ForwardedHttps,
-    axum::Extension(session): axum::Extension<SessionUser>,
+    actor: Actor,
     axum::Extension(SessionHash(own)): axum::Extension<SessionHash>,
     jar: CookieJar,
     J(req): J<PasswordChange>,
@@ -183,13 +238,21 @@ pub(super) async fn change_password(
     }
     // A stolen session must not be a way to guess the password either.
     begin_attempt(&state, ip)?;
-    let user = users::find_by_username(&state.pool, &session.username)
+    let user = users::find_by_username(&state.pool, &actor.name)
         .await?
         .ok_or_else(|| ApiError::not_found("user"))?;
     let valid = password::verify(req.current_password, user.password_hash.clone())
         .await
         .ok_or(ApiError::Busy)?;
     if !valid {
+        record_failure(
+            &state,
+            &actor,
+            Action::PasswordChangeFailed,
+            None,
+            "wrong current password",
+        )
+        .await?;
         // Not a 401: the session itself is fine.
         return Err(ApiError::Forbidden(
             "the current password is wrong".to_owned(),
@@ -201,18 +264,19 @@ pub(super) async fn change_password(
     let new_hash = password::hash(req.new_password)
         .await
         .map_err(ApiError::internal)?;
-    let ended = users::change_password(&state.pool, user.id, &user.password_hash, &new_hash)
+    let mut tx = state.pool.begin().await?;
+    let ended = users::change_password(&mut tx, user.id, &user.password_hash, &new_hash)
         .await?
         .ok_or_else(conflict)?;
+    let jar = start_session(&state, &mut tx, jar, user.id, &new_hash, https)
+        .await?
+        .ok_or_else(conflict)?;
+    audit::commit(tx, &actor, Action::PasswordChanged, None, json!({})).await?;
     // Close the other sessions' event streams right away. The caller's own
     // streams end at their next check, once the browser has the new cookie.
     for hash in ended.iter().filter(|h| **h != own) {
         state.session_watch.end(hash);
     }
-    tracing::info!(username = %user.username, "password changed");
-    let jar = start_session(&state, jar, user.id, &new_hash, https)
-        .await?
-        .ok_or_else(conflict)?;
     Ok((jar, StatusCode::NO_CONTENT))
 }
 

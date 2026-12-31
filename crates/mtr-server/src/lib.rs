@@ -38,7 +38,10 @@ use uuid::Uuid;
 
 pub use config::Config;
 
+use serde_json::json;
+
 use crate::ca::CertAuthority;
+use crate::db::audit::{self, Action, Actor};
 use crate::hub::Hub;
 use crate::proxy::TrustedProxies;
 use crate::ratelimit::{FailureLimiter, KeyedBuckets};
@@ -130,6 +133,8 @@ impl Server {
             hub: Hub::new(),
             shutdown: shutdown.clone(),
             login_limiter: FailureLimiter::login(),
+            // 100 at once, then one a second: at most about 86,000 rows a day.
+            audit_failures: KeyedBuckets::new(100, 1.0),
             enroll_limiter: FailureLimiter::enrollment(),
             dummy_hash,
         });
@@ -295,10 +300,22 @@ async fn bootstrap_admin(pool: &sqlx::PgPool, config: &Config) -> anyhow::Result
         _ => (password::random_token(GENERATED_PASSWORD_BYTES), true),
     };
     let hash = password::hash(password.clone()).await?;
-    let created = db::users::create_if_none(pool, Uuid::new_v4(), &config.admin_username, &hash)
+    let id = Uuid::new_v4();
+    let creating = "creating the bootstrap admin";
+    let mut tx = pool.begin().await.context(creating)?;
+    let created = db::users::create_if_none(&mut tx, id, &config.admin_username, &hash)
         .await
-        .context("creating the bootstrap admin")?;
+        .context(creating)?;
     if created {
+        audit::commit(
+            tx,
+            &Actor::other("first server start", None),
+            Action::UserCreated,
+            Some((id, &config.admin_username)),
+            json!({"role": "admin"}),
+        )
+        .await
+        .context(creating)?;
         if generated {
             let path = config.data_dir.join(ADMIN_PASSWORD_FILE);
             match write_password_file(&path, &password) {
@@ -358,11 +375,22 @@ pub async fn reset_password(config: &Config, username: &str) -> anyhow::Result<P
     );
     let password = password::random_token(GENERATED_PASSWORD_BYTES);
     let hash = password::hash(password.clone()).await?;
-    let sessions_ended = db::users::reset_password(&pool, user.id, &hash)
+    let resetting = "resetting the password";
+    let mut tx = pool.begin().await.context(resetting)?;
+    let sessions_ended = db::users::reset_password(&mut tx, user.id, &hash)
         .await
-        .context("resetting the password")?
+        .context(resetting)?
         .with_context(missing)?
         .len();
+    audit::commit(
+        tx,
+        &Actor::other("reset-password command", None),
+        Action::PasswordReset,
+        Some((user.id, username)),
+        json!({}),
+    )
+    .await
+    .context(resetting)?;
     Ok(PasswordReset {
         password,
         sessions_ended,

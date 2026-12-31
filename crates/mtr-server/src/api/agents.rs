@@ -3,11 +3,13 @@
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
+use serde_json::json;
 use uuid::Uuid;
 
 use super::{J, P};
 use crate::api::types::{AgentJson, AgentPatch};
 use crate::db::agents::{self, AgentUpdate};
+use crate::db::audit::{self, Action, Actor};
 use crate::error::{ApiError, ApiResult};
 use crate::events::UiEvent;
 use crate::state::AppState;
@@ -107,13 +109,22 @@ fn validate(patch: AgentPatch) -> ApiResult<AgentUpdate> {
 /// `PATCH /agents/{id}`. Disabling an agent closes its session.
 pub(super) async fn patch(
     State(state): State<AppState>,
+    actor: Actor,
     P(id): P<Uuid>,
     J(patch): J<AgentPatch>,
 ) -> ApiResult<Json<AgentJson>> {
     let update = validate(patch)?;
-    if !agents::update(&state.pool, id, &update).await? {
-        return Err(ApiError::not_found("agent"));
-    }
+    let missing = || ApiError::not_found("agent");
+    let mut tx = state.pool.begin().await?;
+    let before = agents::lock_settings(&mut tx, id)
+        .await?
+        .ok_or_else(missing)?;
+    agents::update(&mut tx, id, &update).await?;
+    let after = agents::lock_settings(&mut tx, id)
+        .await?
+        .ok_or_else(missing)?;
+    let subject = Some((id, after.name.as_str()));
+    audit::commit_change(tx, &actor, Action::AgentUpdated, subject, &before, &after).await?;
     if update.status.as_deref() == Some("disabled") {
         state.hub.disconnect(id);
         state.publish_agent_status(id).await;
@@ -125,10 +136,18 @@ pub(super) async fn patch(
 }
 
 /// `DELETE /agents/{id}`. Closes the session; data cascades.
-pub(super) async fn delete(State(state): State<AppState>, P(id): P<Uuid>) -> ApiResult<StatusCode> {
-    if !agents::delete(&state.pool, id).await? {
-        return Err(ApiError::not_found("agent"));
-    }
+pub(super) async fn delete(
+    State(state): State<AppState>,
+    actor: Actor,
+    P(id): P<Uuid>,
+) -> ApiResult<StatusCode> {
+    let mut tx = state.pool.begin().await?;
+    let agent = agents::lock_settings(&mut tx, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("agent"))?;
+    agents::delete(&mut tx, id).await?;
+    let subject = Some((id, agent.name.as_str()));
+    audit::commit(tx, &actor, Action::AgentDeleted, subject, json!({})).await?;
     state.hub.disconnect(id);
     state.hub.publish(UiEvent::ConfigChanged {
         reason: "agent_deleted".to_owned(),

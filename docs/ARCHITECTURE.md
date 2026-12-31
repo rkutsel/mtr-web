@@ -323,6 +323,18 @@ CREATE INDEX route_changes_target_idx ON route_changes (target_id);   -- migrati
 CREATE INDEX route_changes_at ON route_changes (at DESC);
 CREATE INDEX route_changes_agent_target ON route_changes (agent_id, target_id, at DESC);
 
+CREATE TABLE audit_log (         -- migration 0006; triggers refuse UPDATE, TRUNCATE and DELETE within a year
+  id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  actor_id   UUID,               -- NULL when nobody was signed in
+  actor      TEXT NOT NULL,
+  ip         TEXT,
+  action     TEXT NOT NULL,
+  subject_id UUID,
+  subject    TEXT,
+  details    JSONB NOT NULL
+);
+
 CREATE TABLE schema_compat (     -- migration 0004: one row
   singleton            BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
   min_server_migration BIGINT NOT NULL
@@ -342,7 +354,8 @@ Protobuf zero values map to SQL: empty `path_hash` stays `''`; `rtt_*` of `0.0` 
 * **Queries.** `QueryRequest` with a 10 s timeout. Offline agent -> `503 {"error":"agent_offline"}`; timeout -> `504`.
 * **Storage sizing.** `run_summaries` is a single unpartitioned table. Measured at 38.9 M rows: about 355 B per row including indexes (heap about 150 B, indexes about 180 B, so the indexes are over half of the total). The measurement had three indexes (primary key, `run_summaries_series`, `run_summaries_started_at`). The `target_id` index from migration `0002` adds a little more. Rows per day = `agents * targets_per_agent * 86400 / interval_s`. For a fleet of 300 agents with 20 targets each at the 60 s default interval that is 8.64 M rows/day, about 3.1 GB/day, and about 276 GB at the 90-day default. A fleet of 300 agents with 50 targets each needs about 7.7 GB/day and about 690 GB. Small fleets are far cheaper: one agent with one target adds 1440 rows (about 0.5 MB) per day. Pick `MTR_RETENTION_DAYS` for your fleet. Partitioning and rollups are future work. Retention deletes run in batches (`DELETE ... WHERE ctid IN (SELECT ... LIMIT 50000)`), not one statement. Deleting one day of the 300-agent fleet (438 k rows in the test) took 0.2 to 0.5 s and wrote about 89 MB of WAL.
 * **Ingest filtering.** Events whose `(agent_id, target_id)` is not an assignment of that agent (as computed by `targets::for_agent`) are skipped like events of unknown targets, so an agent cannot write data for targets it was not given. Free-text fields are length-capped (`target_id` 64, `path_hash`/`as_path_hash` 64, addresses 64, `details_json` 16 KiB, rejected-target reasons 256 chars, at most 1000 rejected targets); strings containing NUL are rejected with `InvalidArgument`; `seq` must be `> 0` and at most `i64::MAX / 2`. The gRPC `max_decoding_message_size` is 4 MiB. `route_changes` is keyed `(agent_id, id)`.
-* **Retention.** At start and then hourly: delete `run_summaries` older than `MTR_RETENTION_DAYS`, expired sessions, and enrollment tokens expired more than 30 days ago. `route_changes` are kept and never pruned. They are small and form the audit trail.
+* **Audit log.** An entry is inserted in the same transaction as the change it describes, so neither exists without the other; a request that changes nothing leaves none. Recorded: sign-ins, failed sign-ins and password changes, password resets, users and tokens created or changed, agents enrolled, changed or deleted, targets created, changed or deleted. Not recorded: sign-outs, live MTRs, refused enrollments (server log only). Names are copied into the entry, so it stays readable after a deletion. An unknown username is never recorded, because it may be a password typed into the wrong field. Failed attempts share a budget of 100 rows plus one per second; past it they go to the server log only. After the commit the server writes the same entry to its log with target `audit` (`MTR_LOG_FORMAT=json` for one JSON object per line); a `RUST_LOG` that hides `info` for that target hides them. `mtr-server reset-password` writes no log, so its entry is only in the database. The triggers guard against mistakes and injected SQL, not against someone who owns the database: that needs a copy of the log lines on another host.
+* **Retention.** At start and then hourly: delete `run_summaries` older than `MTR_RETENTION_DAYS`, expired sessions, enrollment tokens expired more than 30 days ago, and audit log entries older than a year. `route_changes` are kept and never pruned. They are small and form the history of the network.
 * **Static UI.** `rust-embed` of `web/dist` (allowed to be missing; then `/` serves a short page saying the UI is not built). Unknown non-`/api` paths fall back to `index.html` (SPA routing). `index.html` is `Cache-Control: no-cache`; hashed assets are cached for a year.
 
 ## REST API (`/api/v1`, JSON, snake_case)
@@ -350,7 +363,7 @@ Protobuf zero values map to SQL: empty `path_hash` stays `''`; `rtt_*` of `0.0` 
 Errors: `{"error": "<code>", "message": "<human text>"}` with a fitting status (`400 invalid_input`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `409 conflict`, `429 rate_limited`, `503 agent_offline`, `503 busy` / `503 unavailable` (heavy-query limiter or database pool timeout / I/O error; both carry a `Retry-After` header in seconds), `504 agent_timeout`, `500 internal`). `GET /healthz` returns `200` only when a trivial query on the REST pool succeeds, else `503`.
 All endpoints except `POST /auth/login`, `GET /ca.pem` and `GET /healthz` need a session cookie. Non-GET requests need `x-mtr-client: web`.
 
-**Roles.** Each role includes the ones before it. `viewer`: every GET below that is not marked otherwise, and the user's own `/auth/*` calls. `operator`: also create, change and delete targets, and start and cancel live MTRs. `admin`: also change and delete agents, and everything under `/enrollment-tokens` and `/users`. A call above the caller's role gets `403 forbidden`. The role is read from the database on every request, so a change applies to open sessions at once.
+**Roles.** Each role includes the ones before it. `viewer`: every GET below that is not marked otherwise, and the user's own `/auth/*` calls. `operator`: also create, change and delete targets, and start and cancel live MTRs. `admin`: also change and delete agents, and everything under `/enrollment-tokens`, `/users` and `/audit`. A call above the caller's role gets `403 forbidden`. The role is read from the database on every request, so a change applies to open sessions at once.
 
 ### Types
 
@@ -421,6 +434,7 @@ type AdhocUpdate = { session_id: string; agent_id: string; round: number; total_
 | `POST /users` | `{username, role}` (1..=64 of letters, digits, `.`, `_`, `-`, `@`) | `201 {user, password}`; the generated password is returned once. `409 conflict` when the name is taken, ignoring case |
 | `PATCH /users/{id}` | `{role?, disabled?}` | `User`. Disabling ends all of the user's sessions. `409 conflict` when no active admin would be left |
 | `POST /users/{id}/password` | | `{password}`, generated and returned once; ends the user's sessions. `400` for one's own account |
+| `GET /audit` | `?q=&action=&since=&until=&cursor=&limit=` (`limit` 1..=500, default 100; `q` is part of the actor or subject name, ignoring case) | `{entries: [{id, at, actor_id, actor, ip, action, subject_id, subject, details}], next_cursor}`, newest first. Pass `next_cursor` as `cursor` for older entries; it is `null` on the last page. An update has `details.changes`: `{field: [old, new]}` |
 | `GET /settings` | | `{version, public_url, grpc_public_url, ca_sha256, allow_private_targets, retention_days, agent_retention_days}` |
 | `GET /overview` | | `{agents_total, agents_online, targets_total, targets_enabled, route_changes_24h, flapping_24h, agents_disabled, recent_changes: RouteChange[] /* 10 */}`. `flapping_24h` counts distinct `(agent_id, target_id)` pairs with a flapping change in the last 24 h; `agents_disabled` counts agents with `status = 'disabled'` |
 | `GET /agents` | | `Agent[]` (by name) |

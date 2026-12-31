@@ -1,12 +1,12 @@
-//! Hourly housekeeping: prunes old telemetry, expired UI sessions and
-//! long-expired enrollment tokens.
+//! Hourly housekeeping: prunes old telemetry, expired UI sessions,
+//! long-expired enrollment tokens and old audit log entries.
 
 use std::time::Duration;
 
 use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
 
-use crate::db::{telemetry, tokens, users};
+use crate::db::{audit, telemetry, tokens, users};
 
 /// How often [`run_loop`] prunes.
 pub const INTERVAL: Duration = Duration::from_secs(3600);
@@ -20,6 +20,8 @@ pub struct Report {
     pub sessions: u64,
     /// Enrollment tokens that expired more than 30 days ago.
     pub enrollment_tokens: u64,
+    /// Audit log entries older than a year.
+    pub audit_log: u64,
 }
 
 /// Runs one pruning pass.
@@ -35,6 +37,7 @@ pub async fn run_once(pool: &PgPool, retention_days: u32) -> Result<Report, sqlx
         run_summaries: telemetry::delete_runs_older_than(pool, retention_days).await?,
         sessions: users::delete_expired_sessions(pool).await?,
         enrollment_tokens: tokens::delete_long_expired(pool).await?,
+        audit_log: audit::delete_older_than_a_year(pool).await?,
     })
 }
 

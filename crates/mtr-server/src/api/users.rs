@@ -1,15 +1,17 @@
 //! User management (admins only). Passwords are generated here and returned
 //! exactly once; users are disabled, never deleted.
 
+use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::{J, P};
 use crate::GENERATED_PASSWORD_BYTES;
-use crate::db::users::{self, Role, SessionUser, UpdateOutcome, UserRow};
+use crate::db::audit::{self, Action, Actor};
+use crate::db::users::{self, Role, UpdateOutcome, UserRow};
 use crate::error::{ApiError, ApiResult};
 use crate::password;
 use crate::state::AppState;
@@ -67,15 +69,18 @@ pub(super) async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<Us
 /// `POST /users`. The password is returned exactly once.
 pub(super) async fn create(
     State(state): State<AppState>,
-    Extension(caller): Extension<SessionUser>,
+    actor: Actor,
     J(req): J<NewUser>,
 ) -> ApiResult<(StatusCode, Json<NewUserResponse>)> {
     let username = validate_username(&req.username)?;
     let (password, hash) = generate_password().await?;
-    let user = users::create(&state.pool, Uuid::new_v4(), username, &hash, req.role)
+    let mut tx = state.pool.begin().await?;
+    let user = users::create(&mut tx, Uuid::new_v4(), username, &hash, req.role)
         .await?
         .ok_or_else(|| ApiError::Conflict(format!("the username '{username}' is taken")))?;
-    tracing::info!(by = %caller.username, username, role = ?req.role, "user created");
+    let subject = Some((user.id, user.username.as_str()));
+    let details = json!({"role": user.role});
+    audit::commit(tx, &actor, Action::UserCreated, subject, details).await?;
     Ok((
         StatusCode::CREATED,
         Json(NewUserResponse { user, password }),
@@ -86,26 +91,26 @@ pub(super) async fn create(
 /// applies from the user's next request; disabling ends all sessions.
 pub(super) async fn patch(
     State(state): State<AppState>,
-    Extension(caller): Extension<SessionUser>,
+    actor: Actor,
     P(id): P<Uuid>,
     J(req): J<UserPatch>,
 ) -> ApiResult<Json<UserRow>> {
-    match users::update(&state.pool, id, req.role, req.disabled).await? {
+    let mut tx = state.pool.begin().await?;
+    match users::update(&mut tx, id, req.role, req.disabled).await? {
         UpdateOutcome::NotFound => Err(ApiError::not_found("user")),
         UpdateOutcome::LastAdmin => Err(ApiError::Conflict(
             "this is the last active admin; make someone else an admin first".to_owned(),
         )),
-        UpdateOutcome::Updated { user, ended } => {
+        UpdateOutcome::Updated {
+            before,
+            user,
+            ended,
+        } => {
+            let subject = Some((id, user.username.as_str()));
+            audit::commit_change(tx, &actor, Action::UserUpdated, subject, &before, &user).await?;
             for hash in &ended {
                 state.session_watch.end(hash);
             }
-            tracing::info!(
-                by = %caller.username,
-                username = %user.username,
-                role = ?user.role,
-                disabled = user.disabled,
-                "user updated"
-            );
             Ok(Json(user))
         }
     }
@@ -115,22 +120,26 @@ pub(super) async fn patch(
 /// returned exactly once, and ends the user's sessions.
 pub(super) async fn reset_password(
     State(state): State<AppState>,
-    Extension(caller): Extension<SessionUser>,
+    actor: Actor,
     P(id): P<Uuid>,
 ) -> ApiResult<Json<PasswordResponse>> {
-    if id == caller.id {
+    if actor.id == Some(id) {
         return Err(ApiError::invalid(
             "use the password change to replace your own password",
         ));
     }
     let (password, hash) = generate_password().await?;
-    let ended = users::reset_password(&state.pool, id, &hash)
+    let mut tx = state.pool.begin().await?;
+    let missing = || ApiError::not_found("user");
+    let username = users::username(&mut tx, id).await?.ok_or_else(missing)?;
+    let ended = users::reset_password(&mut tx, id, &hash)
         .await?
-        .ok_or_else(|| ApiError::not_found("user"))?;
+        .ok_or_else(missing)?;
+    let subject = Some((id, username.as_str()));
+    audit::commit(tx, &actor, Action::PasswordReset, subject, json!({})).await?;
     for hash in &ended {
         state.session_watch.end(hash);
     }
-    tracing::info!(by = %caller.username, user_id = %id, "password reset");
     Ok(Json(PasswordResponse { password }))
 }
 

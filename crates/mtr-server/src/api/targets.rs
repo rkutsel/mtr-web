@@ -5,12 +5,14 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use mtr_core::safety;
 use mtr_core::safety::limits::MAX_TARGETS_PER_AGENT;
+use serde_json::json;
 use uuid::Uuid;
 
 use super::{J, P};
 use crate::api::types::{TargetInput, TargetJson};
 use crate::db::agents;
-use crate::db::targets::{self, TargetValues};
+use crate::db::audit::{self, Action, Actor};
+use crate::db::targets::{self, TargetRow, TargetValues};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
@@ -169,16 +171,33 @@ async fn reload(state: &AppState, id: Uuid) -> ApiResult<TargetJson> {
         .ok_or_else(|| ApiError::not_found("target"))
 }
 
+/// What the audit log keeps of a target that was created or deleted.
+fn summary(host: &str, protocol: &str, port: Option<i32>) -> serde_json::Value {
+    json!({"host": host, "protocol": protocol, "port": port})
+}
+
+/// Locks the target for the rest of the transaction.
+async fn lock(conn: &mut sqlx::PgConnection, id: Uuid) -> ApiResult<TargetRow> {
+    targets::lock(conn, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("target"))
+}
+
 /// `POST /targets`.
 pub(super) async fn create(
     State(state): State<AppState>,
+    actor: Actor,
     J(input): J<TargetInput>,
 ) -> ApiResult<(StatusCode, Json<TargetJson>)> {
     let values = validate(&state, input)?;
     check_agents(&state, &values.agent_ids).await?;
     let id = Uuid::new_v4();
     check_target_limit(&state, id, &values).await?;
-    targets::insert(&state.pool, id, &values).await?;
+    let mut tx = state.pool.begin().await?;
+    targets::insert(&mut tx, id, &values).await?;
+    let details = summary(&values.host, &values.protocol, values.port);
+    let subject = Some((id, values.name.as_str()));
+    audit::commit(tx, &actor, Action::TargetCreated, subject, details).await?;
     state.config_changed("target_created").await?;
     Ok((StatusCode::CREATED, Json(reload(&state, id).await?)))
 }
@@ -186,24 +205,36 @@ pub(super) async fn create(
 /// `PUT /targets/{id}`: replaces the whole target.
 pub(super) async fn replace(
     State(state): State<AppState>,
+    actor: Actor,
     P(id): P<Uuid>,
     J(input): J<TargetInput>,
 ) -> ApiResult<Json<TargetJson>> {
     let values = validate(&state, input)?;
     check_agents(&state, &values.agent_ids).await?;
     check_target_limit(&state, id, &values).await?;
-    if !targets::replace(&state.pool, id, &values).await? {
-        return Err(ApiError::not_found("target"));
-    }
+    let mut tx = state.pool.begin().await?;
+    let before: TargetJson = lock(&mut tx, id).await?.into();
+    targets::replace(&mut tx, id, &values).await?;
+    let after: TargetJson = lock(&mut tx, id).await?.into();
+    let subject = Some((id, after.name.as_str()));
+    audit::commit_change(tx, &actor, Action::TargetUpdated, subject, &before, &after).await?;
     state.config_changed("target_updated").await?;
     Ok(Json(reload(&state, id).await?))
 }
 
 /// `DELETE /targets/{id}`.
-pub(super) async fn delete(State(state): State<AppState>, P(id): P<Uuid>) -> ApiResult<StatusCode> {
-    if !targets::delete(&state.pool, id).await? {
-        return Err(ApiError::not_found("target"));
-    }
+pub(super) async fn delete(
+    State(state): State<AppState>,
+    actor: Actor,
+    P(id): P<Uuid>,
+) -> ApiResult<StatusCode> {
+    targets::delete_runs(&state.pool, id).await?;
+    let mut tx = state.pool.begin().await?;
+    let target = lock(&mut tx, id).await?;
+    targets::delete(&mut tx, id).await?;
+    let details = summary(&target.host, &target.protocol, target.port);
+    let subject = Some((id, target.name.as_str()));
+    audit::commit(tx, &actor, Action::TargetDeleted, subject, details).await?;
     state.config_changed("target_deleted").await?;
     Ok(StatusCode::NO_CONTENT)
 }

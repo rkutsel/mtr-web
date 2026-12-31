@@ -20,6 +20,7 @@ const NAV: { to: string; label: string; icon: IconName; end?: boolean; min?: Rol
   { to: "/changes", label: "Route changes", icon: "changes" },
   { to: "/mtr", label: "Live MTR", icon: "mtr", min: "operator" },
   { to: "/users", label: "Users", icon: "users", min: "admin" },
+  { to: "/audit", label: "Audit log", icon: "audit", min: "admin" },
 ];
 
 const THEME_META: Record<ThemeChoice, { icon: IconName; label: string }> = {

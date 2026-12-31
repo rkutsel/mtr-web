@@ -2,7 +2,7 @@
  * Realistic API fixtures for the e2e suite. Timestamps are relative to "now" so
  * relative-time formatting and time-range queries behave as in production.
  */
-import type {
+import type { AuditEntry,
   Agent,
   EnrollmentToken,
   HopStat,
@@ -353,4 +353,30 @@ export function adhocUpdates(sessionId: string, agentId: string) {
     error: null,
   });
   return [frame(1, false, hopsA.slice(0, 4)), frame(2, false, hopsA.slice(0, 6)), frame(3, true, hopsA)];
+}
+
+/** Audit entries, newest first. The mock serves six at a time. */
+export function audit(now: number): AuditEntry[] {
+  const entry = (id: number, hoursAgo: number, action: string, rest: Partial<AuditEntry> = {}): AuditEntry => ({
+    id,
+    at: new Date(now - hoursAgo * 3_600_000).toISOString(),
+    actor_id: "us_1",
+    actor: "admin",
+    ip: "198.51.100.7",
+    action,
+    subject_id: null,
+    subject: null,
+    details: {},
+    ...rest,
+  });
+  return [
+    entry(8, 0.2, "target_updated", { subject: "Cloudflare DNS", details: { changes: { interval_s: [60, 30], enabled: [true, false] } } }),
+    entry(7, 0.5, "sign_in"),
+    entry(6, 0.6, "sign_in_failed", { actor_id: null, actor: "not signed in", ip: "2001:db8:12:34::9", subject: "admin", details: { reason: "wrong password" } }),
+    entry(5, 20, "agent_enrolled", { actor_id: null, actor: "enrolling agent", ip: "203.0.113.20", subject: "fra-probe-1", details: { token: "frankfurt" } }),
+    entry(4, 30, "token_created", { subject: "frankfurt", details: { expires_at: new Date(now).toISOString(), max_uses: 1 } }),
+    entry(3, 50, "user_updated", { subject: "former-colleague", details: { changes: { disabled: [false, true] } } }),
+    entry(2, 400, "target_deleted", { actor_id: "us_2", actor: "noc.shift", subject: "old-dns", details: { host: "192.0.2.53", protocol: "udp", port: 53 } }),
+    entry(1, 900, "user_created", { actor_id: null, actor: "first server start", ip: null, subject: "admin", details: { role: "admin" } }),
+  ];
 }

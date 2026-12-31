@@ -296,6 +296,10 @@ check "viewer logs in" test "$(viewer POST /auth/login "$(body | jq -c '{usernam
 check "viewer reads targets" test "$(viewer GET /targets)" = 200
 check "viewer cannot create a target (403)" test "$(viewer POST /targets '{"host":"127.0.0.1"}')" = 403
 check "viewer cannot list users (403)" test "$(viewer GET /users)" = 403
+check "viewer cannot read the audit log (403)" test "$(viewer GET /audit)" = 403
+api GET "/audit?action=user_created&q=e2e-viewer"
+check "audit log names who created the user" test "$(body | jq -r '.entries | map(.actor + ">" + .subject) | join(",")')" = "admin>e2e-viewer"
+check "the server log has the same entry" grep -q "audit.*UserCreated.*e2e-viewer" "$WORK/server.log"
 
 # ---- 4. Enroll and run the agent ----------------------------------------
 
@@ -325,6 +329,8 @@ AGENT_DIR="$WORK/agent-data"
   die "agent enroll failed"
 }
 pass "agent enrolled"
+api GET "/audit?action=agent_enrolled"
+check "audit log has the enrollment and its token" test "$(body | jq -r '.entries[0].details.token')" = e2e
 # The token is single-use: a second enrollment with a fresh data dir must fail.
 # shellcheck disable=SC2086
 if "$AGENT_BIN" ${JOIN_CMD#mtr-agent } --data-dir "$WORK/agent-data-2" >"$WORK/enroll2.log" 2>&1; then
