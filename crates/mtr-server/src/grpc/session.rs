@@ -340,7 +340,7 @@ async fn renew(state: &AppState, agent_id: Uuid, req: &pb::RenewRequest) -> pb::
                 return fail("internal error");
             }
         };
-    if let Err(err) = agents::set_certificate(
+    if let Err(err) = agents::set_pending_certificate(
         &state.ingest_pool,
         agent_id,
         &issued.serial,
@@ -351,7 +351,7 @@ async fn renew(state: &AppState, agent_id: Uuid, req: &pb::RenewRequest) -> pb::
         tracing::error!(%agent_id, error = %err, "storing renewed certificate failed");
         return fail("internal error");
     }
-    tracing::info!(%agent_id, serial = %issued.serial, "agent certificate renewed");
+    tracing::info!(%agent_id, serial = %issued.serial, "agent certificate issued, pending first use");
     pb::RenewResponse {
         cert_pem: issued.cert_pem,
         error: String::new(),

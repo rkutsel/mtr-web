@@ -109,6 +109,23 @@ describe("applyFleetEvent", () => {
     vi.advanceTimersByTime(15_000);
     expect(invalidate).toHaveBeenCalledTimes(1);
   });
+  it("refetches everything once after a burst of resyncs, but not after other config changes", () => {
+    const qc = new QueryClient();
+    const all = [keys.changes({ agent_id: "a1" }), keys.series("a1", "t1", "24h"), ["paths", "a1", "t1"], keys.agents];
+    const stale = () => all.map((k) => qc.getQueryState(k)?.isInvalidated);
+    for (const k of all) qc.setQueryData(k, []);
+    applyFleetEvent(qc, "config_changed", { reason: "target_updated" });
+    vi.advanceTimersByTime(INVALIDATE_THROTTLE_MS);
+    expect(stale()).toEqual([false, false, false, true]);
+
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    applyFleetEvent(qc, "config_changed", { reason: "resync" });
+    applyFleetEvent(qc, "config_changed", { reason: "resync" });
+    vi.advanceTimersByTime(INVALIDATE_THROTTLE_MS);
+    expect(stale()).toEqual([true, true, true, true]);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+  });
+
   describe("throttled invalidation", () => {
     const agent = (online: boolean): Agent =>
       ({ id: "a1", name: "fra", online, last_seen_at: "2026-12-15T10:00:00Z", version: "1", outbox_backlog: 0, connected_since: null }) as Agent;

@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::targets::{Probe, probe};
 use super::{J, P};
-use crate::db::agents;
+use crate::db::{agents, targets};
 use crate::error::{ApiError, ApiResult};
 use crate::grpc::convert::{family_to_proto, multipath_to_proto, protocol_to_proto};
 use crate::hub::AdhocError;
@@ -66,8 +66,14 @@ impl SessionResult {
     }
 }
 
-/// Builds the wire request for an agent.
-fn adhoc_request(session_id: Uuid, host: &str, p: &Probe) -> pb::AdhocRequest {
+/// Builds the wire request for an agent. `target` is the scheduled target whose
+/// flow the trace should follow.
+fn adhoc_request(
+    session_id: Uuid,
+    host: &str,
+    p: &Probe,
+    target: Option<Uuid>,
+) -> pb::AdhocRequest {
     pb::AdhocRequest {
         session_id: session_id.to_string(),
         host: host.to_owned(),
@@ -77,6 +83,7 @@ fn adhoc_request(session_id: Uuid, host: &str, p: &Probe) -> pb::AdhocRequest {
         max_ttl: p.max_ttl,
         multipath: multipath_to_proto(&p.multipath).into(),
         address_family: family_to_proto(&p.address_family).into(),
+        flow_key: target.map(|id| id.to_string()).unwrap_or_default(),
     }
 }
 
@@ -94,11 +101,27 @@ async fn start_one(state: &AppState, agent_id: Uuid, host: &str, p: &Probe) -> S
     if !state.hub.is_online(agent_id) {
         return SessionResult::failed(agent_id, "agent is offline");
     }
+    // Probe the flow of the matching scheduled target, so that the live trace
+    // shows the path its history describes. Without one the trace still runs.
+    let target = targets::matching(
+        &state.pool,
+        agent_id,
+        host,
+        &p.protocol,
+        p.port.map(i32::from),
+        &p.multipath,
+        &p.address_family,
+    )
+    .await
+    .unwrap_or_else(|err| {
+        tracing::warn!(%agent_id, error = %err, "looking up the target of an ad-hoc run failed");
+        None
+    });
     let session_id = Uuid::new_v4();
     if let Err(AdhocError::TooMany) = state.hub.start_adhoc(agent_id, session_id, p.rounds) {
         return SessionResult::failed(agent_id, AdhocError::TooMany.to_string());
     }
-    let msg = pb::server_message::Msg::AdhocRequest(adhoc_request(session_id, host, p));
+    let msg = pb::server_message::Msg::AdhocRequest(adhoc_request(session_id, host, p, target));
     if let Err(err) = state.hub.send(agent_id, msg).await {
         state.hub.fail_adhoc(session_id, &err.to_string());
         return SessionResult::failed(agent_id, err.to_string());
@@ -187,7 +210,10 @@ mod tests {
             None,
         )
         .expect("valid");
-        let r = adhoc_request(sid, "example.com", &p);
+        let target = Uuid::new_v4();
+        let r = adhoc_request(sid, "example.com", &p, Some(target));
+        assert_eq!(r.flow_key, target.to_string());
+        assert_eq!(adhoc_request(sid, "example.com", &p, None).flow_key, "");
         assert_eq!(r.session_id, sid.to_string());
         assert_eq!(r.host, "example.com");
         assert_eq!(r.protocol, pb::Protocol::Tcp as i32);

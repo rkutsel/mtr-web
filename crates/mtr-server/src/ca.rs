@@ -3,7 +3,8 @@
 //! The CA (ECDSA P-256, 10 years) lives in `<data dir>/ca/`. It issues the
 //! gRPC server certificate and the agent client certificates. Agent identity
 //! is carried in a URI SAN `urn:mtrapp:agent:<uuid>`; the certificate serial
-//! is stored in `agents.cert_serial` so that re-issuing revokes older certs.
+//! is stored in `agents.cert_serial` so that older certs are revoked once a
+//! renewed one is used.
 
 use std::collections::BTreeSet;
 use std::fs;

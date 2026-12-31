@@ -141,6 +141,12 @@ export function applyFleetEvent<K extends FleetEventName>(qc: QueryClient, name:
       break;
     }
     case "config_changed": {
+      // The server dropped events for this stream, of any kind. Throttled so that a browser
+      // that keeps falling behind does not restart every query over and over.
+      if ((data as FleetEventMap["config_changed"]).reason === "resync") {
+        throttled("resync", INVALIDATE_THROTTLE_MS, () => void qc.invalidateQueries());
+        break;
+      }
       void qc.invalidateQueries({ queryKey: keys.agents });
       void qc.invalidateQueries({ queryKey: keys.targets });
       scheduleOverviewInvalidation(qc);

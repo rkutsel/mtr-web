@@ -133,6 +133,38 @@ pub async fn for_agent(
     .await
 }
 
+/// The enabled target of an agent that probes `host` the same way, if any.
+/// Several can match; one with the same multipath strategy and address family
+/// is preferred, then the oldest.
+pub async fn matching(
+    pool: &PgPool,
+    agent_id: Uuid,
+    host: &str,
+    protocol: &str,
+    port: Option<i32>,
+    multipath: &str,
+    address_family: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT t.id FROM targets t
+          WHERE t.enabled AND lower(t.host) = lower($2) AND t.protocol = $3
+            AND t.port IS NOT DISTINCT FROM $4
+            AND (t.all_agents OR EXISTS (
+                SELECT 1 FROM target_assignments ta
+                 WHERE ta.target_id = t.id AND ta.agent_id = $1))
+          ORDER BY (t.multipath = $5) DESC, (t.address_family = $6) DESC, t.created_at, t.id
+          LIMIT 1",
+    )
+    .bind(agent_id)
+    .bind(host)
+    .bind(protocol)
+    .bind(port)
+    .bind(multipath)
+    .bind(address_family)
+    .fetch_optional(pool)
+    .await
+}
+
 async fn set_assignments(
     tx: &mut Transaction<'_, Postgres>,
     target_id: Uuid,

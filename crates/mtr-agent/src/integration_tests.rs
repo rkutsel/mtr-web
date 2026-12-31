@@ -522,6 +522,7 @@ fn adhoc(session: &str, host: &str, rounds: u32) -> pb::server_message::Msg {
         max_ttl: 8,
         multipath: pb::MultipathStrategy::Paris as i32,
         address_family: pb::AddressFamily::Unspecified as i32,
+        flow_key: String::new(),
     })
 }
 
