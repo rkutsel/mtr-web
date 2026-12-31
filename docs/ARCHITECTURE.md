@@ -320,7 +320,14 @@ CREATE TABLE route_changes (
 CREATE INDEX route_changes_target_idx ON route_changes (target_id);   -- migration 0002
 CREATE INDEX route_changes_at ON route_changes (at DESC);
 CREATE INDEX route_changes_agent_target ON route_changes (agent_id, target_id, at DESC);
+
+CREATE TABLE schema_compat (     -- migration 0004: one row
+  singleton            BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+  min_server_migration BIGINT NOT NULL
+);
 ```
+
+**Rollback.** A server starts on a database with migrations it does not know only when its own newest migration is at least `schema_compat.min_server_migration`. Every migration from 0004 on starts with `-- older servers: safe` (additive: older servers can ignore it) or `-- older servers: refuse` and raises the minimum to its own number, for example when an older server would ignore new access rules. A unit test checks this. The web app shows change kinds it does not know with a neutral colour and a label made from the kind.
 
 Protobuf zero values map to SQL: empty `path_hash` stays `''`; `rtt_*` of `0.0` with `dest_reached = false` and no replying hop is stored as NULL.
 

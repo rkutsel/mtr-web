@@ -10,6 +10,7 @@ import {
   flapSummary,
   groupChanges,
   isPathChange,
+  kindMeta,
   kindsInGroup,
   pathLabels,
   pathLookup,
@@ -33,6 +34,16 @@ function change(id: string, at: string, over: Partial<RouteChange> = {}): RouteC
     ...over,
   };
 }
+
+describe("unknown kinds from a newer server", () => {
+  it("get a readable label, a neutral colour and no detail", () => {
+    const kind = "loss_started" as RouteChange["kind"];
+    expect(kindMeta(kind)).toEqual({ label: "Loss started", cssVar: "--text-muted" });
+    expect(describeChange(change("n", "2026-01-01T00:00:00Z", { kind }))).toEqual({ title: "Loss started", detail: null });
+    expect(kindMeta("constructor").label).toBe("Constructor");
+    expect(kindMeta("").label).toBe("Other change");
+  });
+});
 
 describe("stepChange", () => {
   const list = [

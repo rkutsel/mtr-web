@@ -1,6 +1,7 @@
 //! Startup safety: a lost CA must not silently orphan enrolled agents
-//! and the generated bootstrap password goes to a private file. Also the
-//! `reset-password` command.
+//! and the generated bootstrap password goes to a private file. A database
+//! migrated by a newer server is used only when it says that is safe. Also
+//! the `reset-password` command.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -82,6 +83,48 @@ async fn missing_ca_with_enrolled_agents_refuses_to_start() {
         .await
         .expect("regenerate starts");
     server.shutdown().await;
+}
+
+/// Runs one statement on the test database.
+async fn exec(db: &TestDb, sql: &'static str) {
+    let mut conn = PgConnection::connect(&db.url).await.expect("connect");
+    sqlx::query(sql).execute(&mut conn).await.expect(sql);
+    let _ = conn.close().await;
+}
+
+/// Rolling back to this server after a newer one migrated the database.
+#[tokio::test]
+async fn a_newer_database_is_used_only_when_it_allows_this_server() {
+    let db = TestDb::create().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let start = || Server::start(config(&db, dir.path(), &[], true));
+    start().await.expect("first start").shutdown().await;
+
+    // A newer server added a column and left the minimum alone.
+    exec(&db, "ALTER TABLE users ADD COLUMN added_later TEXT").await;
+    exec(
+        &db,
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+         VALUES (9999, 'from a newer server', true, '\\x00', 0)",
+    )
+    .await;
+    let server = start().await.expect("a safe newer database starts");
+    assert!(login_works(server.http_addr().port(), ADMIN_PASSWORD).await);
+    server.shutdown().await;
+
+    // A newer server changed something this one would ignore.
+    exec(&db, "UPDATE schema_compat SET min_server_migration = 9999").await;
+    let err = start().await.err().expect("start must fail");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("needs a newer mtr-server (migration 9999 or later"),
+        "{msg}"
+    );
+
+    // No answer is not a yes.
+    exec(&db, "DELETE FROM schema_compat").await;
+    let err = start().await.err().expect("start must fail");
+    assert!(format!("{err:#}").contains("schema_compat is empty"));
 }
 
 #[tokio::test]

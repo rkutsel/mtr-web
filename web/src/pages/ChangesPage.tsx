@@ -14,7 +14,7 @@ import { EmptyState, ErrorState } from "../components/ui/States";
 import { TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { Time } from "../components/ui/Time";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
-import { ALL_KINDS, KIND_META, UNREACHABLE_HINT, changeHref, chainLabel, chainOf, describeChange, groupChanges, isPathChange, pathLookup } from "../lib/changes";
+import { ALL_KINDS, KIND_META, UNREACHABLE_HINT, changeHref, chainLabel, chainOf, describeChange, groupChanges, isPathChange, kindMeta, pathLookup } from "../lib/changes";
 import { shortHash } from "../lib/format";
 import { DEFAULT_RANGE, RANGES, isRangeKey, rangeSince, type RangeKey } from "../lib/series";
 
@@ -36,7 +36,7 @@ function flipCounts(changes: readonly RouteChange[]): Map<string, number> {
 
 /** One change: title, flapping marker, structured detail and, for flapping paths, "A ⇄ B" with both AS chains. */
 function ChangeCell({ change, flips }: { change: RouteChange; flips: number | undefined }) {
-  const meta = KIND_META[change.kind];
+  const meta = kindMeta(change.kind);
   const needsPaths = change.kind === "ip_path" || (change.flapping && isPathChange(change.kind));
   const paths = usePaths(change.agent_id, change.target_id, {}, needsPaths);
   const lookup = useMemo(() => pathLookup(paths.data), [paths.data]);

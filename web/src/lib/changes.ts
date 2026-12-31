@@ -23,6 +23,13 @@ export const KIND_META: Record<ChangeKind, KindMeta> = {
   reachable: { kind: "reachable", label: "Reachable", group: "reach", cssVar: "--kind-up", tone: "up" },
 };
 
+/** Label and colour of a kind. A newer server may have stored kinds this UI does not know. */
+export function kindMeta(kind: string): Pick<KindMeta, "label" | "cssVar"> {
+  if (Object.hasOwn(KIND_META, kind)) return KIND_META[kind as ChangeKind];
+  const words = kind.replaceAll("_", " ").trim();
+  return { label: words ? words.charAt(0).toUpperCase() + words.slice(1) : "Other change", cssVar: "--text-muted" };
+}
+
 export const ALL_KINDS: ChangeKind[] = [
   "ip_path",
   "as_path",
@@ -256,6 +263,8 @@ export function describeChange(
       return { title: "Destination unreachable", detail: { kind: "text", text: "Probes stopped reaching the target" } };
     case "reachable":
       return { title: "Destination reachable again", detail: null };
+    default:
+      return { title: kindMeta(change.kind).label, detail: null };
   }
 }
 

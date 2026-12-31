@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import type { PathInfo, RouteChange } from "../api/types";
-import { KIND_META, UNREACHABLE_HINT, chainLabel, chainOf, describeChange, flapSummary, groupChanges, pathLookup, stepChange, type ChangeItem, type PathLookup } from "../lib/changes";
+import { UNREACHABLE_HINT, chainLabel, chainOf, describeChange, flapSummary, groupChanges, kindMeta, pathLookup, stepChange, type ChangeItem, type PathLookup } from "../lib/changes";
 import { ChangeDetailView } from "./ChangeDetailView";
 import { formatAbsolute, shortHash } from "../lib/format";
 import { Badge, KindDot } from "./ui/Badge";
@@ -78,7 +78,7 @@ function TimelineItem({ item, selectedId, onSelect, lookup }: { item: ChangeItem
     <li>
       <details open={expanded || undefined} className="group">
         <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-2 hover:bg-surface-2 [&::-webkit-details-marker]:hidden">
-          <KindDot cssVar={KIND_META[item.first.kind].cssVar} />
+          <KindDot cssVar={kindMeta(item.first.kind).cssVar} />
           <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
             <Badge tone="warn">
               <Icon name="flap" size={12} /> Flapping
@@ -137,7 +137,7 @@ function FlapChains({ a, b, lookup }: { a: string; b: string; lookup: PathLookup
 }
 
 function ChangeRow({ change, selected, onSelect, lookup }: { change: RouteChange; selected: boolean; onSelect: (id: string) => void; lookup: PathLookup }) {
-  const meta = KIND_META[change.kind];
+  const meta = kindMeta(change.kind);
   const desc = describeChange(change, lookup);
   return (
     <button

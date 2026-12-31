@@ -1,6 +1,6 @@
 import { Link } from "react-router";
 import type { RouteChange } from "../api/types";
-import { changeHref, describeChange, KIND_META, UNREACHABLE_HINT } from "../lib/changes";
+import { changeHref, describeChange, kindMeta, UNREACHABLE_HINT } from "../lib/changes";
 import { ChangeDetailView } from "./ChangeDetailView";
 import { Badge, KindDot } from "./ui/Badge";
 import { Icon } from "./ui/Icon";
@@ -14,7 +14,7 @@ export function ChangeFeed({ changes, label }: { changes: readonly RouteChange[]
   return (
     <ul aria-label={label} className="divide-y divide-line" data-testid="change-feed">
       {changes.map((c) => {
-        const meta = KIND_META[c.kind];
+        const meta = kindMeta(c.kind);
         const { title, detail } = describeChange(c);
         return (
           <li key={c.id}>
