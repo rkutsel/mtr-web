@@ -1,5 +1,6 @@
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import { ApiError } from "../api/client";
+import { keys } from "../api/hooks";
 import { toast } from "../lib/toastStore";
 
 declare module "@tanstack/react-query" {
@@ -45,11 +46,16 @@ export function retryDelay(count: number, error: unknown): number {
  * - 503 busy/unavailable are retried with the server's `Retry-After`; pages show them as a
  *   non-fatal "server busy" state (see ErrorState), and background refetches stay quiet.
  * - 401s never toast: the session probe redirects to the login page.
+ * - A 403 may mean that an admin changed the role: the user is read again, so the page adapts.
  */
 export function createQueryClient(): QueryClient {
-  return new QueryClient({
+  const onForbidden = (error: unknown) => {
+    if (error instanceof ApiError && error.status === 403) void client.invalidateQueries({ queryKey: keys.me });
+  };
+  const client = new QueryClient({
     queryCache: new QueryCache({
       onError: (error, query) => {
+        onForbidden(error);
         if (error instanceof ApiError && error.isUnauthorized) return;
         if (query.state.data === undefined) return;
         if (error instanceof ApiError && error.isBusy) return;
@@ -58,6 +64,7 @@ export function createQueryClient(): QueryClient {
     }),
     mutationCache: new MutationCache({
       onError: (error, _variables, _result, mutation) => {
+        onForbidden(error);
         if (mutation.meta?.silent) return;
         if (error instanceof ApiError && error.isUnauthorized) return;
         toast.error("Action failed", describe(error));
@@ -71,4 +78,5 @@ export function createQueryClient(): QueryClient {
       },
     },
   });
+  return client;
 }

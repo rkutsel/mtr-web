@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client";
-import { retryDelay, shouldRetry } from "./queryClient";
+import { keys } from "../api/hooks";
+import { createQueryClient, retryDelay, shouldRetry } from "./queryClient";
 
 const busy = (retryAfter: number | null = null) => new ApiError(503, "busy", "busy", retryAfter);
 
@@ -39,5 +40,16 @@ describe("retryDelay", () => {
     expect(retryDelay(1, new Error("x"))).toBe(2000);
     expect(retryDelay(2, new ApiError(500, "internal", "x"))).toBe(4000);
     expect(retryDelay(9, new Error("x"))).toBe(10_000);
+  });
+});
+
+describe("a 403", () => {
+  it("reads the user again, in case the role changed", async () => {
+    const client = createQueryClient();
+    client.setQueryData(keys.me, { id: "u1", username: "jo", role: "admin" });
+    const forbidden = () => Promise.reject(new ApiError(403, "forbidden", "this needs the admin role"));
+    await expect(client.fetchQuery({ queryKey: keys.users, queryFn: forbidden, retry: false })).rejects.toThrow();
+    expect(client.getQueryState(keys.me)?.isInvalidated).toBe(true);
+    client.clear();
   });
 });

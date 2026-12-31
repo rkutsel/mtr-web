@@ -58,6 +58,63 @@ test.describe("authentication", () => {
   });
 });
 
+test.describe("users and roles", () => {
+  test("an admin adds, changes, disables and resets users", async ({ page, mockApi, shoot }) => {
+    const mock = await mockApi();
+    await page.goto("/");
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Users" }).click();
+    const row = (name: string) => page.getByTestId("user-row").filter({ hasText: name });
+    await expect(row("admin").getByRole("button")).toHaveCount(0);
+    await shoot("users");
+
+    await page.getByRole("button", { name: "Add user" }).click();
+    const add = page.getByRole("dialog", { name: "Add user" });
+    await add.getByLabel("Username").fill("jo");
+    await add.getByLabel("Role").selectOption("operator");
+    await add.getByRole("button", { name: "Add user" }).click();
+    await expect(page.getByTestId("issued-password")).toHaveText("generated-once-4f1c");
+    await shoot("user-password");
+    await page.getByRole("button", { name: "Done" }).click();
+    await expect(page.getByTestId("issued-password")).toHaveCount(0);
+
+    await page.getByLabel("Role of jo").selectOption("viewer");
+    await expect(page.getByText("jo is now viewer")).toBeVisible();
+
+    await row("jo").getByRole("button", { name: "Reset password" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Reset password" }).click();
+    await expect(page.getByTestId("issued-password")).toHaveText("generated-again-9b2e");
+    await page.getByRole("button", { name: "Done" }).click();
+
+    await row("jo").getByRole("button", { name: "Disable" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Disable user" }).click();
+    await expect(row("jo")).toContainText("Disabled");
+    await row("jo").getByRole("button", { name: "Enable" }).click();
+    await expect(row("jo")).toContainText("Active");
+    expect(mock.bodies).toContainEqual({ username: "jo", role: "operator" });
+    expect(mock.bodies).toContainEqual({ disabled: true });
+  });
+
+  test("a viewer sees the data but no controls", async ({ page, mockApi, shoot }) => {
+    await mockApi({ role: "viewer" });
+    await page.goto("/targets");
+    await expect(page.getByTestId("target-row").first()).toBeVisible();
+    await expect(page.getByRole("button", { name: /Add target|Edit|Delete/ })).toHaveCount(0);
+    const nav = page.getByRole("navigation", { name: "Main" });
+    await expect(nav.getByRole("link", { name: "Users" })).toHaveCount(0);
+    await expect(nav.getByRole("link", { name: "Live MTR" })).toHaveCount(0);
+    await page.goto("/agents?add=1");
+    await expect(page.getByTestId("agent-row").first()).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.goto(`/agents/${fx.IDS.fra}`);
+    await expect(page.getByLabel("Region")).toBeDisabled();
+    await shoot("agent-detail-viewer");
+    await page.goto("/users");
+    await expect(page.getByText("Only admins can manage users")).toBeVisible();
+    await page.goto("/mtr");
+    await expect(page.getByText("Live traces need the operator role")).toBeVisible();
+  });
+});
+
 test.describe("overview", () => {
   test("shows fleet figures, the agent map and recent changes", async ({ page, mockApi, shoot }) => {
     await mockApi();

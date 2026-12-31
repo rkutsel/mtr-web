@@ -14,17 +14,20 @@ import { api } from "./client";
 import type {
   Agent,
   AgentPatch,
+  CreatedUser,
   CreatedEnrollmentToken,
   CreateEnrollmentTokenRequest,
   EnrollmentToken,
   LoginRequest,
   PasswordChange,
   Me,
+  NewUser,
   Overview,
   PathInfo,
   PathsQuery,
   RouteChange,
   RouteChangesQuery,
+  Role,
   RunsQuery,
   RunsResponse,
   SeriesPoint,
@@ -34,11 +37,15 @@ import type {
   StartMtrResponse,
   Target,
   TargetInput,
+  User,
+  UserPatch,
 } from "./types";
+import { hasRole } from "../lib/roles";
 import { rangeSince, type RangeKey } from "../lib/series";
 
 export const keys = {
   me: ["me"] as const,
+  users: ["users"] as const,
   settings: ["settings"] as const,
   overview: ["overview"] as const,
   agents: ["agents"] as const,
@@ -69,6 +76,11 @@ export function useMe() {
   });
 }
 
+/** Whether the signed-in user has at least this role. Only hides controls; the server decides. */
+export function useCan(min: Role): boolean {
+  return hasRole(useMe().data?.role, min);
+}
+
 export function useLogin() {
   const qc = useQueryClient();
   return useMutation({
@@ -94,6 +106,33 @@ export function useChangePassword() {
     mutationFn: (body: PasswordChange) => api.post<void>("/auth/password", body),
     meta: { silent: true },
   });
+}
+
+// ---------------------------------------------------------------- users (admins)
+
+export function useUsers(enabled: boolean) {
+  return useQuery({ queryKey: keys.users, queryFn: () => api.get<User[]>("/users"), enabled });
+}
+
+export function useCreateUser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: NewUser) => api.post<CreatedUser>("/users", body),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.users }),
+    meta: { silent: true },
+  });
+}
+
+export function useUpdateUser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: UserPatch }) => api.patch<User>(`/users/${id}`, patch),
+    onSettled: () => void qc.invalidateQueries({ queryKey: keys.users }),
+  });
+}
+
+export function useResetUserPassword() {
+  return useMutation({ mutationFn: (id: string) => api.post<{ password: string }>(`/users/${id}/password`) });
 }
 
 // ---------------------------------------------------------------- fleet

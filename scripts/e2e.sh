@@ -282,7 +282,20 @@ api POST /auth/login "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASSWO
 [ "$HTTP_CODE" = 200 ] || die "login failed with HTTP $HTTP_CODE: $(body)"
 pass "login"
 api GET /auth/me
-check "/auth/me returns the admin" test "$(body | jq -r .username)" = "$ADMIN_USER"
+check "/auth/me returns the admin" test "$(body | jq -r '.username + " " + .role')" = "$ADMIN_USER admin"
+
+log "Roles"
+api POST /users '{"username":"e2e-viewer","role":"viewer"}'
+check "admin creates a viewer (201)" test "$HTTP_CODE" = 201
+VIEWER_JAR="$WORK/viewer.jar"
+viewer() { # viewer <method> <path> <json body> -> status code
+  curl -sS -o /dev/null -w '%{http_code}' -X "$1" -b "$VIEWER_JAR" -c "$VIEWER_JAR" \
+    -H 'x-mtr-client: web' -H 'content-type: application/json' ${3:+-d "$3"} "${API}$2"
+}
+check "viewer logs in" test "$(viewer POST /auth/login "$(body | jq -c '{username: .user.username, password}')")" = 200
+check "viewer reads targets" test "$(viewer GET /targets)" = 200
+check "viewer cannot create a target (403)" test "$(viewer POST /targets '{"host":"127.0.0.1"}')" = 403
+check "viewer cannot list users (403)" test "$(viewer GET /users)" = 403
 
 # ---- 4. Enroll and run the agent ----------------------------------------
 

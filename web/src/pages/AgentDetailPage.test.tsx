@@ -29,7 +29,8 @@ afterEach(async () => {
   m = undefined;
 });
 
-async function render(rejected: { target_id: string; reason: string }[]) {
+async function render(rejected: { target_id: string; reason: string }[], admin = true) {
+  vi.spyOn(hooks, "useCan").mockReturnValue(admin);
   vi.spyOn(hooks, "useAgent").mockReturnValue({ isPending: false, isError: false, data: agentFixture({ rejected_targets: rejected }) } as never);
   vi.spyOn(hooks, "useTargets").mockReturnValue({
     isPending: false,
@@ -57,6 +58,13 @@ describe("AgentDetailPage rejected targets", () => {
     expect(marks).toHaveLength(1);
     expect(text(rows[0]!)).toContain("Rejected by this agent: unsupported protocol icmp");
     expect(text(rows[1]!)).not.toContain("Rejected");
+  });
+
+  it("offers no changes to someone who may only look", async () => {
+    await render([], false);
+    expect([...m!.container.querySelectorAll("button")].map((b) => text(b))).toEqual([]);
+    expect(text(m!.container)).not.toContain("Run MTR");
+    expect(m!.container.querySelector("fieldset")?.disabled).toBe(true);
   });
 
   it("shows nothing when the agent rejected no target", async () => {

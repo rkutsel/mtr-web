@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
-import { cancelMtr, useAgents, useSettings, useStartMtr } from "../api/hooks";
+import { cancelMtr, useAgents, useCan, useSettings, useStartMtr } from "../api/hooks";
 import { useAdhocStream } from "../api/adhoc";
 import type { Agent, StartedMtrSession } from "../api/types";
 import { MtrTable } from "../components/MtrTable";
@@ -150,6 +150,7 @@ export function LiveMtrPage() {
   const agents = useAgents();
   const settings = useSettings();
   const start = useStartMtr();
+  const canTrace = useCan("operator");
 
   const [selected, setSelected] = useState<string[]>(() => params.getAll("agent"));
   const [form, setForm] = useState<MtrFormValues>(INITIAL_FORM);
@@ -191,6 +192,19 @@ export function LiveMtrPage() {
         max_ttl: parseIntField(form.max_ttl) ?? 30,
       },
       { onSuccess: (res) => setSessions((prev) => ({ batch: prev.batch + 1, items: res.sessions })) },
+    );
+  }
+
+  if (!canTrace) {
+    return (
+      <>
+        <PageHeader title="Live MTR" />
+        <Card>
+          <EmptyState icon="mtr" title="Live traces need the operator role">
+            Ask an admin to change your role.
+          </EmptyState>
+        </Card>
+      </>
     );
   }
 

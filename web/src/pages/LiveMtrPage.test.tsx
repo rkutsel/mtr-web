@@ -20,6 +20,7 @@ async function render(opts: { route?: string; mutate?: (vars: unknown, o: { onSu
     agentFixture({ id: "ag_off", name: "sgp-1", online: false, last_seen_at: new Date(Date.now() - 4 * 3_600_000).toISOString() }),
     agentFixture({ id: "ag_dis", name: "old-lab", status: "disabled", online: false }),
   ];
+  vi.spyOn(hooks, "useCan").mockReturnValue(true);
   vi.spyOn(hooks, "useAgents").mockReturnValue({ isPending: false, isError: false, data: agents } as never);
   vi.spyOn(hooks, "useSettings").mockReturnValue({ data: { allow_private_targets: false } } as never);
   vi.spyOn(hooks, "useStartMtr").mockReturnValue({ mutate: opts.mutate ?? vi.fn(), isPending: false } as never);

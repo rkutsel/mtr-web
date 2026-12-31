@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
 import { Link, useNavigate } from "react-router";
-import { useAgents, useOverview } from "../api/hooks";
+import { useAgents, useCan, useOverview } from "../api/hooks";
 import { AgentList } from "../components/AgentList";
 import { ChangeFeed } from "../components/ChangeFeed";
 import { FleetTiles } from "../components/FleetTiles";
@@ -18,6 +18,7 @@ const AgentMap = lazy(() => import("../components/AgentMap").then((m) => ({ defa
 export function OverviewPage() {
   useDocumentTitle("Overview");
   const overview = useOverview();
+  const canManage = useCan("admin");
   const agents = useAgents();
   const navigate = useNavigate();
 
@@ -47,7 +48,7 @@ export function OverviewPage() {
         <Card aria-labelledby="map-title" className="self-start">
           <CardHeader title="Agents" id="map-title">
             <Link to="/agents" className="text-[13px] text-accent hover:underline">
-              Manage agents
+              {canManage ? "Manage agents" : "All agents"}
             </Link>
           </CardHeader>
           <div className="min-w-0 p-3">
@@ -60,9 +61,11 @@ export function OverviewPage() {
                 icon="agents"
                 title="No agents yet"
                 action={
-                  <Button variant="primary" onClick={() => void navigate("/agents?add=1")}>
-                    Add your first agent
-                  </Button>
+                  canManage ? (
+                    <Button variant="primary" onClick={() => void navigate("/agents?add=1")}>
+                      Add your first agent
+                    </Button>
+                  ) : null
                 }
               >
                 Agents run the traceroutes. Enroll one to start measuring.

@@ -1,8 +1,9 @@
 //! REST + SSE API under `/api/v1`, plus the static UI as the router fallback.
 //!
 //! Layering, outermost first: request tracing, security headers, compression,
-//! body size limit, the CSRF header check (all unsafe methods), and the session
-//! check (every route except login, `ca.pem` and health checks).
+//! body size limit, the CSRF header check (all unsafe methods), the session
+//! check (every route except login, `ca.pem` and health checks), and the role
+//! check.
 
 mod adhoc;
 mod agents;
@@ -13,6 +14,7 @@ mod targets;
 mod telemetry;
 mod tokens;
 pub mod types;
+mod users;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -25,13 +27,14 @@ use axum::http::request::Parts;
 use axum::http::{HeaderName, HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, patch, post, put};
 use tower_http::compression::CompressionLayer;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
+use crate::db::users::Role;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::web::{self, WebSource};
@@ -144,37 +147,53 @@ pub const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' da
 pub fn router(state: AppState, web: WebSource) -> Router {
     let web = Arc::new(web);
 
-    // Everything behind the session cookie. SSE routes live here too but are
-    // added after the timeout layer so long-lived streams are not cut off.
-    let timed = Router::new()
+    // Everything below is behind the session cookie, grouped by the lowest role
+    // that may use it. A new route goes into the group of its role.
+    let viewer = Router::new()
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
         .route("/auth/password", post(auth::change_password))
         .route("/settings", get(meta::settings))
         .route("/overview", get(meta::overview))
         .route("/agents", get(agents::list))
-        .route(
-            "/agents/{id}",
-            get(agents::get).patch(agents::patch).delete(agents::delete),
-        )
+        .route("/agents/{id}", get(agents::get))
         .route("/agents/{id}/runs", get(telemetry::agent_runs))
-        .route("/enrollment-tokens", get(tokens::list).post(tokens::create))
-        .route(
-            "/enrollment-tokens/{id}",
-            axum::routing::delete(tokens::revoke),
-        )
-        .route("/targets", get(targets::list).post(targets::create))
-        .route(
-            "/targets/{id}",
-            get(targets::get)
-                .put(targets::replace)
-                .delete(targets::delete),
-        )
+        .route("/targets", get(targets::list))
+        .route("/targets/{id}", get(targets::get))
         .route("/route-changes", get(telemetry::route_changes))
         .route("/series", get(telemetry::series))
-        .route("/paths", get(telemetry::paths))
+        .route("/paths", get(telemetry::paths));
+
+    let operator = Router::new()
+        .route("/targets", post(targets::create))
+        .route(
+            "/targets/{id}",
+            put(targets::replace).delete(targets::delete),
+        )
         .route("/mtr", post(adhoc::start))
-        .route("/mtr/{sid}", axum::routing::delete(adhoc::cancel))
+        .route("/mtr/{sid}", delete(adhoc::cancel))
+        .route_layer(middleware::from_fn_with_state(
+            Role::Operator,
+            auth::require_role,
+        ));
+
+    let admin = Router::new()
+        .route("/agents/{id}", patch(agents::patch).delete(agents::delete))
+        .route("/enrollment-tokens", get(tokens::list).post(tokens::create))
+        .route("/enrollment-tokens/{id}", delete(tokens::revoke))
+        .route("/users", get(users::list).post(users::create))
+        .route("/users/{id}", patch(users::patch))
+        .route("/users/{id}/password", post(users::reset_password))
+        .route_layer(middleware::from_fn_with_state(
+            Role::Admin,
+            auth::require_role,
+        ));
+
+    // SSE routes are added after the timeout layer so long-lived streams are
+    // not cut off.
+    let timed = viewer
+        .merge(operator)
+        .merge(admin)
         .layer(TimeoutLayer::with_status_code(
             StatusCode::GATEWAY_TIMEOUT,
             REQUEST_TIMEOUT,

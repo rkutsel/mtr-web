@@ -5,18 +5,21 @@ import { startFleetEvents } from "../api/events";
 import { useLogout, useMe } from "../api/hooks";
 import { PasswordDialog } from "../components/PasswordDialog";
 import { Button, IconButton } from "../components/ui/Button";
+import type { Role } from "../api/types";
 import { cx } from "../components/ui/cx";
 import { Icon, type IconName } from "../components/ui/Icon";
 import { SkeletonRows } from "../components/ui/Skeleton";
 import { LiveIndicator, UpdatesBanner } from "./LiveStatus";
+import { hasRole } from "../lib/roles";
 import { applyTheme, nextTheme, readStoredTheme, type ThemeChoice } from "../lib/theme";
 
-const NAV: { to: string; label: string; icon: IconName; end?: boolean }[] = [
+const NAV: { to: string; label: string; icon: IconName; end?: boolean; min?: Role }[] = [
   { to: "/", label: "Overview", icon: "overview", end: true },
   { to: "/agents", label: "Agents", icon: "agents" },
   { to: "/targets", label: "Targets", icon: "targets" },
   { to: "/changes", label: "Route changes", icon: "changes" },
-  { to: "/mtr", label: "Live MTR", icon: "mtr" },
+  { to: "/mtr", label: "Live MTR", icon: "mtr", min: "operator" },
+  { to: "/users", label: "Users", icon: "users", min: "admin" },
 ];
 
 const THEME_META: Record<ThemeChoice, { icon: IconName; label: string }> = {
@@ -84,7 +87,7 @@ export function Layout() {
         </div>
         <nav aria-label="Main" className="flex-1 overflow-y-auto p-2">
           <ul className="flex flex-col gap-0.5">
-            {NAV.map((item) => (
+            {NAV.filter((item) => !item.min || hasRole(me.data?.role, item.min)).map((item) => (
               <li key={item.to}>
                 <NavLink
                   to={item.to}
@@ -106,6 +109,7 @@ export function Layout() {
         <div className="border-t border-line p-3 text-xs text-muted">
           <div className="mb-2 truncate" title={me.data?.username}>
             Signed in as <span className="font-medium text-fg">{me.data?.username ?? "…"}</span>
+            {me.data ? ` (${me.data.role})` : null}
           </div>
           <Button size="sm" className="mb-2 w-full" onClick={() => setChangingPassword(true)}>
             Change password

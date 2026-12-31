@@ -187,7 +187,13 @@ export type ErrorCode =
 export type ApiErrorBody = { error: string; message: string };
 
 export type LoginRequest = { username: string; password: string };
-export type Me = { username: string };
+export type Role = "viewer" | "operator" | "admin";
+export type Me = { id: string; username: string; role: Role };
+export type User = { id: string; username: string; role: Role; disabled: boolean; created_at: string };
+export type NewUser = { username: string; role: Role };
+export type UserPatch = { role?: Role; disabled?: boolean };
+/** The password is shown once; the server keeps only a hash. */
+export type CreatedUser = { user: User; password: string };
 export type PasswordChange = { current_password: string; new_password: string };
 
 export type Settings = {

@@ -334,7 +334,7 @@ pub struct PasswordReset {
     /// The new password.
     pub password: String,
     /// How many sessions of the user were ended.
-    pub sessions_ended: u64,
+    pub sessions_ended: usize,
 }
 
 /// Gives `username` a new random password and ends all of the user's sessions.
@@ -342,17 +342,27 @@ pub struct PasswordReset {
 /// re-check their session.
 ///
 /// # Errors
-/// The database is unreachable or has no such user.
+/// The database is unreachable, or the user does not exist or is disabled.
 pub async fn reset_password(config: &Config, username: &str) -> anyhow::Result<PasswordReset> {
     let pool = db::connect_ingest(&config.database_url, 1)
         .await
         .context("connecting to Postgres (is MTR_DATABASE_URL set as for the server?)")?;
+    let missing = || format!("there is no user '{username}' in this database");
+    let user = db::users::find_by_username(&pool, username)
+        .await
+        .context("looking up the user")?
+        .with_context(missing)?;
+    anyhow::ensure!(
+        !user.disabled,
+        "'{username}' is disabled; an admin can enable the user on the Users page"
+    );
     let password = password::random_token(GENERATED_PASSWORD_BYTES);
     let hash = password::hash(password.clone()).await?;
-    let sessions_ended = db::users::reset_password(&pool, username, &hash)
+    let sessions_ended = db::users::reset_password(&pool, user.id, &hash)
         .await
         .context("resetting the password")?
-        .with_context(|| format!("there is no user '{username}' in this database"))?;
+        .with_context(missing)?
+        .len();
     Ok(PasswordReset {
         password,
         sessions_ended,

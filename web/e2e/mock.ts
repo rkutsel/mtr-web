@@ -3,12 +3,14 @@
  * `page.route`. Nothing here talks to a real server.
  */
 import type { Page, Route } from "@playwright/test";
-import type { Agent, EnrollmentToken, RouteChange, Target, TargetInput } from "../src/api/types";
+import type { Agent, EnrollmentToken, NewUser, Role, RouteChange, Target, TargetInput, User, UserPatch } from "../src/api/types";
 import * as fx from "./fixtures";
 
 export type MockOptions = {
   /** Start with a valid session (default true). */
   loggedIn?: boolean;
+  /** Role of the signed-in user (default admin). */
+  role?: Role;
 };
 
 export type Mock = {
@@ -38,6 +40,12 @@ export async function installMock(page: Page, options: MockOptions = {}): Promis
   let agents: Agent[] = fx.agents(now);
   let targets: Target[] = fx.targets(now);
   let tokens: EnrollmentToken[] = fx.tokens(now);
+  const me = { id: "us_1", username: "admin", role: options.role ?? "admin" };
+  let users: User[] = [
+    { ...me, disabled: false, created_at: new Date(now - 90 * 86_400_000).toISOString() },
+    { id: "us_2", username: "noc.shift", role: "operator", disabled: false, created_at: new Date(now - 20 * 86_400_000).toISOString() },
+    { id: "us_3", username: "former-colleague", role: "viewer", disabled: true, created_at: new Date(now - 60 * 86_400_000).toISOString() },
+  ];
   const changes: RouteChange[] = fx.allChanges(now);
   const mock: Mock = { mutations: [], bodies: [], state: { loggedIn: options.loggedIn ?? true } };
 
@@ -81,13 +89,13 @@ export async function installMock(page: Page, options: MockOptions = {}): Promis
 
     // ---- auth
     if (path === "/auth/me") {
-      return mock.state.loggedIn ? json(route, 200, { username: "admin" }) : apiError(route, 401, "unauthorized", "Sign in required");
+      return mock.state.loggedIn ? json(route, 200, me) : apiError(route, 401, "unauthorized", "Sign in required");
     }
     if (path === "/auth/login" && method === "POST") {
       const body = JSON.parse(req.postData() ?? "{}") as { username?: string; password?: string };
       if (body.password !== "correct horse") return apiError(route, 401, "invalid_credentials", "Invalid username or password.");
       mock.state.loggedIn = true;
-      return json(route, 200, { username: body.username ?? "admin" });
+      return json(route, 200, { ...me, username: body.username ?? "admin" });
     }
     if (path === "/auth/logout" && method === "POST") {
       mock.state.loggedIn = false;
@@ -99,6 +107,23 @@ export async function installMock(page: Page, options: MockOptions = {}): Promis
       const body = JSON.parse(req.postData() ?? "{}") as { current_password?: string };
       if (body.current_password !== "correct horse") return apiError(route, 403, "forbidden", "the current password is wrong");
       return route.fulfill({ status: 204 });
+    }
+
+    // ---- users
+    if (path.startsWith("/users") && me.role !== "admin") return apiError(route, 403, "forbidden", "this needs the admin role");
+    if (path === "/users" && method === "GET") return json(route, 200, users);
+    if (path === "/users" && method === "POST") {
+      const body = JSON.parse(req.postData() ?? "{}") as NewUser;
+      const user: User = { ...body, id: `us_${users.length + 1}`, disabled: false, created_at: new Date().toISOString() };
+      users = [...users, user];
+      return json(route, 201, { user, password: "generated-once-4f1c" });
+    }
+    const userMatch = /^\/users\/([^/]+)(\/password)?$/.exec(path);
+    if (userMatch) {
+      if (userMatch[2]) return json(route, 200, { password: "generated-again-9b2e" });
+      const patch = JSON.parse(req.postData() ?? "{}") as UserPatch;
+      users = users.map((u) => (u.id === userMatch[1] ? { ...u, ...patch } : u));
+      return json(route, 200, users.find((u) => u.id === userMatch[1]));
     }
 
     // ---- reads

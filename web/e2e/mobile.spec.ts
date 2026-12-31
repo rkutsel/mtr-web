@@ -11,6 +11,7 @@ const ROUTES: { name: string; path: string; ready: (page: Page) => Promise<void>
   { name: "target detail", path: `/targets/${fx.IDS.cloudflare}`, ready: (p) => expect(p.getByRole("heading", { level: 1 })).toBeVisible() },
   { name: "changes", path: "/changes", ready: (p) => expect(p.getByTestId("change-row").first()).toBeVisible() },
   { name: "path view", path: `/paths/${fx.IDS.fra}/${fx.IDS.cloudflare}`, ready: (p) => expect(p.getByTestId("hop-graph")).toBeVisible() },
+  { name: "users", path: "/users", ready: (p) => expect(p.getByTestId("user-row").first()).toBeVisible() },
   { name: "live mtr", path: "/mtr", ready: (p) => expect(p.getByRole("heading", { level: 1, name: "Live MTR" })).toBeVisible() },
 ];
 

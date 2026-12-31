@@ -159,7 +159,7 @@ impl AppState {
 }
 
 /// Per-session cancellation tokens: SSE streams subscribe with the hash of
-/// their session token; logout and a password change cancel it.
+/// their session token; logout, a password change and disabling cancel it.
 #[derive(Debug, Default)]
 pub struct SessionWatch {
     tokens: Mutex<HashMap<Vec<u8>, (CancellationToken, usize)>>,
@@ -189,7 +189,7 @@ impl SessionWatch {
         }
     }
 
-    /// Ends every stream of the session (logout, password change).
+    /// Ends every stream of the session (logout, password change, disabled user).
     pub fn end(&self, hash: &[u8]) {
         if let Some((token, _)) = self.lock().remove(hash) {
             token.cancel();
