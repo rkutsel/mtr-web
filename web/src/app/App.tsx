@@ -9,6 +9,7 @@ import { LoginPage } from "../pages/LoginPage";
 import { NotFoundPage } from "../pages/NotFoundPage";
 import { TargetDetailPage } from "../pages/TargetDetailPage";
 import { TargetsPage } from "../pages/TargetsPage";
+import { UsersPage } from "../pages/UsersPage";
 import { AuthGate } from "./AuthGate";
 import { Layout } from "./Layout";
 
@@ -31,6 +32,7 @@ export function App() {
             <Route path="paths/:agentId/:targetId" element={<PathViewPage />} />
             <Route path="mtr" element={<LiveMtrPage />} />
             <Route path="changes" element={<ChangesPage />} />
+            <Route path="users" element={<UsersPage />} />
             <Route path="overview" element={<Navigate to="/" replace />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import { useDeleteTarget, useTargets } from "../api/hooks";
+import { useCan, useDeleteTarget, useTargets } from "../api/hooks";
 import type { Target } from "../api/types";
 import { TargetForm } from "../components/TargetForm";
 import { Badge } from "../components/ui/Badge";
@@ -23,14 +23,15 @@ export function TargetsPage() {
   useDocumentTitle("Targets");
   const targets = useTargets();
   const del = useDeleteTarget();
+  const canEdit = useCan("operator");
   const [editing, setEditing] = useState<Editing>(null);
   const [deleting, setDeleting] = useState<Target | null>(null);
 
-  const addButton = (
+  const addButton = canEdit ? (
     <Button variant="primary" icon="plus" onClick={() => setEditing({ mode: "create" })}>
       Add target
     </Button>
-  );
+  ) : null;
 
   return (
     <>
@@ -56,9 +57,11 @@ export function TargetsPage() {
                 <Th className="text-right">Rounds</Th>
                 <Th>Agents</Th>
                 <Th>State</Th>
-                <Th>
-                  <span className="sr-only">Actions</span>
-                </Th>
+                {canEdit ? (
+                  <Th>
+                    <span className="sr-only">Actions</span>
+                  </Th>
+                ) : null}
               </tr>
             </thead>
             <tbody>
@@ -74,12 +77,14 @@ export function TargetsPage() {
                   <Td className="tnum text-right">{t.rounds}</Td>
                   <Td>{t.all_agents ? "All agents" : pluralize(t.agent_ids.length, "agent")}</Td>
                   <Td>{t.enabled ? <Badge tone="ok">Enabled</Badge> : <Badge>Paused</Badge>}</Td>
-                  <Td>
-                    <div className="flex justify-end">
-                      <IconButton label={`Edit ${t.name}`} icon="edit" onClick={() => setEditing({ mode: "edit", target: t })} />
-                      <IconButton label={`Delete ${t.name}`} icon="trash" onClick={() => setDeleting(t)} />
-                    </div>
-                  </Td>
+                  {canEdit ? (
+                    <Td>
+                      <div className="flex justify-end">
+                        <IconButton label={`Edit ${t.name}`} icon="edit" onClick={() => setEditing({ mode: "edit", target: t })} />
+                        <IconButton label={`Delete ${t.name}`} icon="trash" onClick={() => setDeleting(t)} />
+                      </div>
+                    </Td>
+                  ) : null}
                 </Tr>
               ))}
             </tbody>

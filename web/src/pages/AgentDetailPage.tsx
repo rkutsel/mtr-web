@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { useAgent, useDeleteAgent, useLatestPoint, useTargets, useUpdateAgent } from "../api/hooks";
+import { useAgent, useCan, useDeleteAgent, useLatestPoint, useTargets, useUpdateAgent } from "../api/hooks";
 import type { Agent, Target } from "../api/types";
 import { AgentStatus, ConfigApplied } from "../components/AgentStatus";
 import { LatestLoss, LatestRtt } from "../components/LatestStats";
@@ -22,7 +22,7 @@ import { assignedTargets } from "../lib/targets";
 import { validateAgentForm, type AgentFormValues } from "../lib/validation";
 import { focusFirstInvalid } from "../lib/focus";
 
-function AgentEditForm({ agent }: { agent: Agent }) {
+function AgentEditForm({ agent, readOnly }: { agent: Agent; readOnly: boolean }) {
   const update = useUpdateAgent(agent.id);
   const [form, setForm] = useState<AgentFormValues>(() => agentToForm(agent));
   // The server state the form was last in sync with; live updates are merged against it.
@@ -62,24 +62,28 @@ function AgentEditForm({ agent }: { agent: Agent }) {
   }
 
   return (
-    <form onSubmit={submit} noValidate className="flex flex-col gap-4 p-4" aria-label="Edit agent">
-      <div className="grid gap-4 sm:grid-cols-2">
-        <TextField label="Name" value={form.name} onChange={set("name")} error={errors.name} required autoComplete="off" />
-        <TextField label="Region" value={form.region} onChange={set("region")} error={errors.region} placeholder="eu-west" autoComplete="off" />
-        <TextField label="Latitude" inputMode="decimal" value={form.lat} onChange={set("lat")} error={errors.lat} placeholder="52.37" hint="Used to place the agent on the map." />
-        <TextField label="Longitude" inputMode="decimal" value={form.lon} onChange={set("lon")} error={errors.lon} placeholder="4.90" />
-      </div>
-      <TextAreaField label="Labels" rows={3} value={form.labels} onChange={set("labels")} error={errors.labels} hint="One key=value per line." spellCheck={false} className="mono" />
-      {conflicts.length > 0 ? (
-        <p role="status" className="rounded-md border border-line bg-warn-soft px-3 py-2 text-sm text-warn" data-testid="agent-form-conflict">
-          This agent was changed elsewhere while you were editing ({conflicts.join(", ")}). Your text is kept; saving overwrites the other change.
-        </p>
-      ) : null}
-      <div>
-        <Button type="submit" variant="primary" loading={update.isPending}>
-          Save changes
-        </Button>
-      </div>
+    <form onSubmit={submit} noValidate className="flex flex-col gap-4 p-4" aria-label={readOnly ? "Agent properties" : "Edit agent"}>
+      <fieldset disabled={readOnly} className="contents">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField label="Name" value={form.name} onChange={set("name")} error={errors.name} required autoComplete="off" />
+          <TextField label="Region" value={form.region} onChange={set("region")} error={errors.region} placeholder="eu-west" autoComplete="off" />
+          <TextField label="Latitude" inputMode="decimal" value={form.lat} onChange={set("lat")} error={errors.lat} placeholder="52.37" hint="Used to place the agent on the map." />
+          <TextField label="Longitude" inputMode="decimal" value={form.lon} onChange={set("lon")} error={errors.lon} placeholder="4.90" />
+        </div>
+        <TextAreaField label="Labels" rows={3} value={form.labels} onChange={set("labels")} error={errors.labels} hint="One key=value per line." spellCheck={false} className="mono" />
+        {conflicts.length > 0 ? (
+          <p role="status" className="rounded-md border border-line bg-warn-soft px-3 py-2 text-sm text-warn" data-testid="agent-form-conflict">
+            This agent was changed elsewhere while you were editing ({conflicts.join(", ")}). Your text is kept; saving overwrites the other change.
+          </p>
+        ) : null}
+        {readOnly ? null : (
+          <div>
+            <Button type="submit" variant="primary" loading={update.isPending}>
+              Save changes
+            </Button>
+          </div>
+        )}
+      </fieldset>
     </form>
   );
 }
@@ -122,6 +126,8 @@ export function AgentDetailPage() {
   const targets = useTargets();
   const update = useUpdateAgent(id);
   const del = useDeleteAgent();
+  const canManage = useCan("admin");
+  const canTrace = useCan("operator");
   const navigate = useNavigate();
   const [confirmDelete, setConfirmDelete] = useState(false);
   useDocumentTitle(agent.data?.name ?? "Agent");
@@ -167,21 +173,27 @@ export function AgentDetailPage() {
         subtitle={<span className="mono">{a.hostname}</span>}
         actions={
           <>
-            <Link
-              to={`/mtr?agent=${a.id}`}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-sm font-medium hover:bg-surface-2"
-            >
-              Run MTR
-            </Link>
-            <Button
-              loading={update.isPending}
-              onClick={() => update.mutate({ status: disabled ? "active" : "disabled" }, { onSuccess: () => toast.success(disabled ? "Agent enabled" : "Agent disabled") })}
-            >
-              {disabled ? "Enable" : "Disable"}
-            </Button>
-            <Button variant="danger" icon="trash" onClick={() => setConfirmDelete(true)}>
-              Delete
-            </Button>
+            {canTrace ? (
+              <Link
+                to={`/mtr?agent=${a.id}`}
+                className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-sm font-medium hover:bg-surface-2"
+              >
+                Run MTR
+              </Link>
+            ) : null}
+            {canManage ? (
+              <>
+                <Button
+                  loading={update.isPending}
+                  onClick={() => update.mutate({ status: disabled ? "active" : "disabled" }, { onSuccess: () => toast.success(disabled ? "Agent enabled" : "Agent disabled") })}
+                >
+                  {disabled ? "Enable" : "Disable"}
+                </Button>
+                <Button variant="danger" icon="trash" onClick={() => setConfirmDelete(true)}>
+                  Delete
+                </Button>
+              </>
+            ) : null}
           </>
         }
       />
@@ -189,7 +201,7 @@ export function AgentDetailPage() {
       <div className="grid gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <Card aria-labelledby="edit-title">
           <CardHeader title="Properties" id="edit-title" />
-          <AgentEditForm key={a.id} agent={a} />
+          <AgentEditForm key={a.id} agent={a} readOnly={!canManage} />
         </Card>
 
         <Card aria-labelledby="facts-title">

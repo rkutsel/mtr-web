@@ -50,7 +50,7 @@ change.
 * **Session auth.** The gRPC listener requests client certs but does not require them (so `Enroll` works). `Session` requires a peer cert chaining to the CA. The agent id comes only from the cert's URI SAN. The agent must exist, have `status = 'active'`, and the cert serial must equal `agents.cert_serial` or `agents.pending_cert_serial`. The first Session with the pending cert makes it the current one, which revokes the previous cert. Otherwise `PERMISSION_DENIED`. A new Session for an agent replaces (closes) the old one.
 * **Renewal.** When its cert expires within 10 days, the agent sends `RenewRequest` with a new CSR (new key) on the Session. The server signs it, stores it as `pending_cert_serial`/`pending_cert_not_after`, and replies. The old cert keeps working until the new one is used, so a lost reply cannot lock the agent out. The agent swaps files atomically and reconnects with the new identity.
 * **Abuse limits.** Agents only run the predefined measurements in the proto (scheduled MTR, ad-hoc MTR, local queries). Both sides enforce `mtr_core::safety` (blocked address ranges, parameter ranges, `limits::*`). Agents re-check every resolved IP before probing. The agent data directory is mode 0700 and the SQLite files (db, -wal, -shm) are 0600. `Enroll` is refused with `RESOURCE_EXHAUSTED` after 30 invalid tokens per minute from one peer address (per /64 for IPv6); valid enrollments never count. The agent-local `--allow-private-targets` flag is a ceiling: private targets are probed only when both the server setting and the local flag allow it.
-* **UI auth.** Username/password (argon2id). Bootstrap admin from `MTR_ADMIN_USERNAME`/`MTR_ADMIN_PASSWORD`; if the password is unset when no users exist, the server generates one and writes it once to `MTR_DATA_DIR/admin-password.txt` (mode 0600) and prints only the file path (never the password) in the log. Sessions: random 32-byte token in an `HttpOnly; SameSite=Strict; Path=/` cookie `mtr_session` (`Secure` when `MTR_COOKIE_SECURE=true`, or, when the variable is unset, when the request arrived with `X-Forwarded-Proto: https`); only SHA-256 of the token is stored. Every non-GET `/api` request must carry header `x-mtr-client: web` (CSRF guard; no CORS is enabled). Login is rate-limited to 10 failed attempts per minute per client IP, or per /64 for IPv6 (an attempt counts from the moment it starts and a successful login clears the count). A signed-in user can change the password (`POST /auth/password`); that ends all of the user's sessions, their event streams included, and gives the caller a new one. `mtr-server reset-password [--username NAME]` replaces a lost password with a random one, printed once on stdout, and ends the user's sessions; it needs only access to the database. At most 4 password verifications run at once; a login that waits longer than 5 s for a slot gets `503 busy`. The client IP is the TCP peer address unless the peer is listed in `MTR_TRUSTED_PROXIES`, in which case the right-most untrusted entry of `X-Forwarded-For` is used (entries left of an unreadable one are ignored). A session is re-validated (expiry, logout) while an SSE stream is open; the stream ends with the session. Responses carry a `Content-Security-Policy` (`default-src 'self'`, no inline script, map data only from `https://demotiles.maplibre.org`) and `X-Content-Type-Options: nosniff`; behind HTTPS the reverse proxy should add HSTS.
+* **UI auth.** Username/password (argon2id). Users have a role (`viewer`, `operator`, `admin`) and can be disabled, never deleted. Bootstrap admin from `MTR_ADMIN_USERNAME`/`MTR_ADMIN_PASSWORD`; if the password is unset when no users exist, the server generates one and writes it once to `MTR_DATA_DIR/admin-password.txt` (mode 0600) and prints only the file path (never the password) in the log. Sessions: random 32-byte token in an `HttpOnly; SameSite=Strict; Path=/` cookie `mtr_session` (`Secure` when `MTR_COOKIE_SECURE=true`, or, when the variable is unset, when the request arrived with `X-Forwarded-Proto: https`); only SHA-256 of the token is stored. Every non-GET `/api` request must carry header `x-mtr-client: web` (CSRF guard; no CORS is enabled). Login is rate-limited to 10 failed attempts per minute per client IP, or per /64 for IPv6 (an attempt counts from the moment it starts and a successful login clears the count). A signed-in user can change the password (`POST /auth/password`); that ends all of the user's sessions, their event streams included, and gives the caller a new one. `mtr-server reset-password [--username NAME]` replaces a lost password with a random one, printed once on stdout, and ends the user's sessions; it needs only access to the database. At most 4 password verifications run at once; a login that waits longer than 5 s for a slot gets `503 busy`. The client IP is the TCP peer address unless the peer is listed in `MTR_TRUSTED_PROXIES`, in which case the right-most untrusted entry of `X-Forwarded-For` is used (entries left of an unreadable one are ignored). A session is re-validated (expiry, logout) while an SSE stream is open; the stream ends with the session. Responses carry a `Content-Security-Policy` (`default-src 'self'`, no inline script, map data only from `https://demotiles.maplibre.org`) and `X-Content-Type-Options: nosniff`; behind HTTPS the reverse proxy should add HSTS.
 
 ## Agent (`crates/mtr-agent`)
 
@@ -200,7 +200,9 @@ CREATE TABLE users (
   id            UUID PRIMARY KEY,
   username      TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
-  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  role          TEXT NOT NULL DEFAULT 'viewer', -- migration 0005: viewer | operator | admin
+  disabled_at   TIMESTAMPTZ                     -- migration 0005: NULL while active
 );
 
 CREATE TABLE sessions (
@@ -348,6 +350,8 @@ Protobuf zero values map to SQL: empty `path_hash` stays `''`; `rtt_*` of `0.0` 
 Errors: `{"error": "<code>", "message": "<human text>"}` with a fitting status (`400 invalid_input`, `401 unauthorized`, `403 forbidden`, `404 not_found`, `409 conflict`, `429 rate_limited`, `503 agent_offline`, `503 busy` / `503 unavailable` (heavy-query limiter or database pool timeout / I/O error; both carry a `Retry-After` header in seconds), `504 agent_timeout`, `500 internal`). `GET /healthz` returns `200` only when a trivial query on the REST pool succeeds, else `503`.
 All endpoints except `POST /auth/login`, `GET /ca.pem` and `GET /healthz` need a session cookie. Non-GET requests need `x-mtr-client: web`.
 
+**Roles.** Each role includes the ones before it. `viewer`: every GET below that is not marked otherwise, and the user's own `/auth/*` calls. `operator`: also create, change and delete targets, and start and cancel live MTRs. `admin`: also change and delete agents, and everything under `/enrollment-tokens` and `/users`. A call above the caller's role gets `403 forbidden`. The role is read from the database on every request, so a change applies to open sessions at once.
+
 ### Types
 
 ```ts
@@ -409,10 +413,14 @@ type AdhocUpdate = { session_id: string; agent_id: string; round: number; total_
 
 | Method + path | Body / query | Response |
 |---|---|---|
-| `POST /auth/login` | `{username, password}` | `200 {username}` + cookie; `401 invalid_credentials` |
+| `POST /auth/login` | `{username, password}` | `200 {id, username, role}` + cookie; `401 invalid_credentials` (also for a disabled user) |
 | `POST /auth/logout` | | `204` |
-| `GET /auth/me` | | `200 {username}` or `401` |
+| `GET /auth/me` | | `200 {id, username, role}` or `401` |
 | `POST /auth/password` | `{current_password, new_password}` (12..=256 characters) | `204` + new cookie; ends all other sessions of the user. `403 forbidden` when the current password is wrong; counts against the login limit |
+| `GET /users` | | `User[]` (by name): `{id, username, role, disabled, created_at}` |
+| `POST /users` | `{username, role}` (1..=64 of letters, digits, `.`, `_`, `-`, `@`) | `201 {user, password}`; the generated password is returned once. `409 conflict` when the name is taken, ignoring case |
+| `PATCH /users/{id}` | `{role?, disabled?}` | `User`. Disabling ends all of the user's sessions. `409 conflict` when no active admin would be left |
+| `POST /users/{id}/password` | | `{password}`, generated and returned once; ends the user's sessions. `400` for one's own account |
 | `GET /settings` | | `{version, public_url, grpc_public_url, ca_sha256, allow_private_targets, retention_days, agent_retention_days}` |
 | `GET /overview` | | `{agents_total, agents_online, targets_total, targets_enabled, route_changes_24h, flapping_24h, agents_disabled, recent_changes: RouteChange[] /* 10 */}`. `flapping_24h` counts distinct `(agent_id, target_id)` pairs with a flapping change in the last 24 h; `agents_disabled` counts agents with `status = 'disabled'` |
 | `GET /agents` | | `Agent[]` (by name) |

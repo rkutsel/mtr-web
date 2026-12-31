@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{ClientIp, ForwardedHttps, J};
-use crate::db::users::{self, SessionUser};
+use crate::db::users::{self, Role, SessionUser};
 use crate::error::{ApiError, ApiResult};
 use crate::password;
 use crate::state::AppState;
@@ -39,7 +39,9 @@ pub(super) struct PasswordChange {
 
 #[derive(Serialize)]
 pub(super) struct UserBody {
+    id: Uuid,
     username: String,
+    role: Role,
 }
 
 fn token_hash(token: &str) -> Vec<u8> {
@@ -134,7 +136,9 @@ pub(super) async fn login(
     Ok((
         jar,
         Json(UserBody {
+            id: user.id,
             username: user.username,
+            role: user.role,
         }),
     ))
 }
@@ -215,7 +219,9 @@ pub(super) async fn change_password(
 /// `GET /auth/me`.
 pub(super) async fn me(axum::Extension(user): axum::Extension<SessionUser>) -> Json<UserBody> {
     Json(UserBody {
+        id: user.id,
         username: user.username,
+        role: user.role,
     })
 }
 
@@ -235,6 +241,25 @@ pub(super) async fn require_session(
     req.extensions_mut().insert(user);
     req.extensions_mut()
         .insert(SessionHash(token_hash(cookie.value())));
+    Ok(next.run(req).await)
+}
+
+/// Answers `403` unless the user has at least the role `min`. Runs inside
+/// [`require_session`], which reads the role from the database every time.
+pub(super) async fn require_role(
+    State(min): State<Role>,
+    axum::Extension(user): axum::Extension<SessionUser>,
+    req: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if user.role < min {
+        let needed = match min {
+            Role::Viewer => "viewer",
+            Role::Operator => "operator",
+            Role::Admin => "admin",
+        };
+        return Err(ApiError::Forbidden(format!("this needs the {needed} role")));
+    }
     Ok(next.run(req).await)
 }
 

@@ -1,5 +1,5 @@
 import { Link, useSearchParams } from "react-router";
-import { useAgents } from "../api/hooks";
+import { useAgents, useCan } from "../api/hooks";
 import type { Agent } from "../api/types";
 import { AgentStatus, ConfigApplied } from "../components/AgentStatus";
 import { JoinCommandDialog } from "../components/JoinCommandDialog";
@@ -31,6 +31,7 @@ export function matchesStatus(a: Pick<Agent, "online" | "status">, f: StatusFilt
 export function AgentsPage() {
   useDocumentTitle("Agents");
   const agents = useAgents();
+  const canManage = useCan("admin");
   const [params, setParams] = useSearchParams();
   const adding = params.get("add") === "1";
   const statusParam = params.get("status");
@@ -56,11 +57,11 @@ export function AgentsPage() {
       { replace: true },
     );
 
-  const addButton = (
+  const addButton = canManage ? (
     <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
       Add agent
     </Button>
-  );
+  ) : null;
 
   return (
     <>
@@ -82,7 +83,7 @@ export function AgentsPage() {
           <ErrorState error={agents.error} onRetry={() => void agents.refetch()} />
         ) : agents.data.length === 0 ? (
           <EmptyState icon="agents" title="No agents enrolled" action={addButton}>
-            Create an enrollment token and run the join command on a Linux machine to add your first agent.
+            {canManage ? "Create an enrollment token and run the join command on a Linux machine to add your first agent." : "An admin can add the first one."}
           </EmptyState>
         ) : rows.length === 0 ? (
           <EmptyState icon="agents" title={`No ${status ?? "matching"} agents`} action={<Button onClick={clearStatus}>Show all agents</Button>}>
@@ -130,7 +131,7 @@ export function AgentsPage() {
           </TableWrap>
         )}
       </Card>
-      <JoinCommandDialog open={adding} onClose={() => setAdding(false)} />
+      <JoinCommandDialog open={adding && canManage} onClose={() => setAdding(false)} />
     </>
   );
 }

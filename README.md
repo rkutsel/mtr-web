@@ -553,11 +553,30 @@ container replacement. Set `MTR_TRUSTED_PROXIES` to the address your proxy
 presents to the container. With a proxy on the Docker host and the default bridge
 network that is the bridge gateway, usually `172.17.0.1`.
 
+### Users and roles
+
+Admins manage accounts on the Users page. Each role includes the ones before it:
+
+| Role | Can |
+|---|---|
+| Viewer | See agents, targets, paths and route changes |
+| Operator | Also create, change and delete targets, and run live MTRs |
+| Admin | Also manage agents, enrollment tokens and users |
+
+The server generates each new password and shows it once. A role change applies
+at once. Disabling a user signs them out everywhere and keeps the account;
+enrollment tokens they created keep working until they expire or are revoked. The
+last active admin cannot be disabled or given another role.
+
+Accounts from before roles existed become admins when the server is upgraded.
+Earlier releases do not know roles and refuse to start on the upgraded database.
+
 ### Reset a lost password
 
 `mtr-server reset-password` gives the admin a new random password, prints it once
 and signs the admin out everywhere. It needs the same `MTR_DATABASE_URL` as the
-server, which can keep running. Pass `--username <name>` for another user.
+server, which can keep running. Pass `--username <name>` for another user. It refuses
+a disabled user.
 
 ```sh
 # Docker
@@ -952,6 +971,7 @@ The agent reads `RUST_LOG` as well (default `info`).
   `SameSite=Strict` cookies (only a hash is stored), a CSRF guard (`x-mtr-client:
   web` on every non-GET API call), and a login rate limit. Changing a
   password ends the user's other sessions, and resetting it ends all of them.
+  Every request is checked against the user's current role.
 
 ## Project layout
 
