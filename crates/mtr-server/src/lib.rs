@@ -41,7 +41,7 @@ pub use config::Config;
 use crate::ca::CertAuthority;
 use crate::hub::Hub;
 use crate::proxy::TrustedProxies;
-use crate::ratelimit::{KeyedBuckets, LoginLimiter};
+use crate::ratelimit::{FailureLimiter, KeyedBuckets};
 use crate::state::{AppState, Shared};
 
 /// How long the HTTP server and the gRPC server get to finish in-flight work
@@ -55,7 +55,7 @@ const GRPC_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 const GRPC_TCP_KEEPALIVE: Duration = Duration::from_secs(30);
 /// How often finished ad-hoc sessions are swept.
 const ADHOC_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
-/// Length of a generated bootstrap admin password.
+/// Length of a generated password (bootstrap admin, reset).
 const GENERATED_PASSWORD_BYTES: usize = 18;
 
 /// A running control plane.
@@ -129,7 +129,8 @@ impl Server {
             ca,
             hub: Hub::new(),
             shutdown: shutdown.clone(),
-            login_limiter: LoginLimiter::standard(),
+            login_limiter: FailureLimiter::login(),
+            enroll_limiter: FailureLimiter::enrollment(),
             dummy_hash,
         });
 
@@ -326,6 +327,36 @@ async fn bootstrap_admin(pool: &sqlx::PgPool, config: &Config) -> anyhow::Result
         }
     }
     Ok(())
+}
+
+/// Outcome of [`reset_password`].
+pub struct PasswordReset {
+    /// The new password.
+    pub password: String,
+    /// How many sessions of the user were ended.
+    pub sessions_ended: u64,
+}
+
+/// Gives `username` a new random password and ends all of the user's sessions.
+/// Works next to a running server: open event streams end when they next
+/// re-check their session.
+///
+/// # Errors
+/// The database is unreachable or has no such user.
+pub async fn reset_password(config: &Config, username: &str) -> anyhow::Result<PasswordReset> {
+    let pool = db::connect_ingest(&config.database_url, 1)
+        .await
+        .context("connecting to Postgres (is MTR_DATABASE_URL set as for the server?)")?;
+    let password = password::random_token(GENERATED_PASSWORD_BYTES);
+    let hash = password::hash(password.clone()).await?;
+    let sessions_ended = db::users::reset_password(&pool, username, &hash)
+        .await
+        .context("resetting the password")?
+        .with_context(|| format!("there is no user '{username}' in this database"))?;
+    Ok(PasswordReset {
+        password,
+        sessions_ended,
+    })
 }
 
 /// Writes `password` plus a newline to a new file with mode 0600; never

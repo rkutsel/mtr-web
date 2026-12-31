@@ -18,6 +18,7 @@ import type {
   CreateEnrollmentTokenRequest,
   EnrollmentToken,
   LoginRequest,
+  PasswordChange,
   Me,
   Overview,
   PathInfo,
@@ -84,6 +85,14 @@ export function useLogout() {
     onSettled: () => {
       qc.clear();
     },
+  });
+}
+
+/** The server ends all of the user's sessions and gives this browser a new one. */
+export function useChangePassword() {
+  return useMutation({
+    mutationFn: (body: PasswordChange) => api.post<void>("/auth/password", body),
+    meta: { silent: true },
   });
 }
 

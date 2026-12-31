@@ -557,6 +557,11 @@ impl Http {
             .await
     }
 
+    /// Another client of the same server with its own cookie jar.
+    pub fn other_browser(&self) -> Self {
+        Self::new(self.port)
+    }
+
     pub fn clear_cookie(&self) {
         *self.cookie.lock().expect("cookie lock") = None;
     }

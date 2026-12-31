@@ -56,20 +56,82 @@ pub async fn create_if_none(
     Ok(done.rows_affected() == 1)
 }
 
-/// Stores a new session.
+/// Stores a new session for a user whose password was just verified against
+/// `password_hash`. Returns `false`, storing nothing, when the password has
+/// changed since: the row lock makes a login and a password change take turns,
+/// so a login with the old password cannot outlive the change.
 pub async fn create_session(
     pool: &PgPool,
     token_hash: &[u8],
     user_id: Uuid,
+    password_hash: &str,
     expires_at: DateTime<Utc>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)")
-        .bind(token_hash)
+) -> Result<bool, sqlx::Error> {
+    let done = sqlx::query(
+        "INSERT INTO sessions (token_hash, user_id, expires_at)
+         SELECT $1, id, $4 FROM users WHERE id = $2 AND password_hash = $3 FOR SHARE",
+    )
+    .bind(token_hash)
+    .bind(user_id)
+    .bind(password_hash)
+    .bind(expires_at)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
+/// Replaces the password hash of a user and ends all of the user's sessions.
+/// Returns the token hashes of the ended sessions, or `None`, changing
+/// nothing, when the stored hash is no longer `old_hash`.
+pub async fn change_password(
+    pool: &PgPool,
+    user_id: Uuid,
+    old_hash: &str,
+    new_hash: &str,
+) -> Result<Option<Vec<Vec<u8>>>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let updated =
+        sqlx::query("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2")
+            .bind(user_id)
+            .bind(old_hash)
+            .bind(new_hash)
+            .execute(&mut *tx)
+            .await?;
+    if updated.rows_affected() == 0 {
+        return Ok(None);
+    }
+    let ended = sqlx::query_scalar("DELETE FROM sessions WHERE user_id = $1 RETURNING token_hash")
         .bind(user_id)
-        .bind(expires_at)
-        .execute(pool)
+        .fetch_all(&mut *tx)
         .await?;
-    Ok(())
+    tx.commit().await?;
+    Ok(Some(ended))
+}
+
+/// Replaces the password hash of `username` whatever it was, and ends all of
+/// the user's sessions. Returns how many, or `None` when there is no such user.
+pub async fn reset_password(
+    pool: &PgPool,
+    username: &str,
+    new_hash: &str,
+) -> Result<Option<u64>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let user_id: Option<Uuid> =
+        sqlx::query_scalar("UPDATE users SET password_hash = $2 WHERE username = $1 RETURNING id")
+            .bind(username)
+            .bind(new_hash)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(user_id) = user_id else {
+        return Ok(None);
+    };
+    let ended = sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    tx.commit().await?;
+    Ok(Some(ended))
 }
 
 /// Resolves a session token hash to its user if the session has not expired.

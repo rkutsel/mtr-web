@@ -10,6 +10,8 @@
 **/data/server/
 **/data/agent/
 admin-password.txt
+# Created by the "Try it on this machine" join command.
+agent-data/
 *.db
 *.db-shm
 *.db-wal

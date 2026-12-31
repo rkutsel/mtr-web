@@ -3,6 +3,7 @@ import { Suspense, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { startFleetEvents } from "../api/events";
 import { useLogout, useMe } from "../api/hooks";
+import { PasswordDialog } from "../components/PasswordDialog";
 import { Button, IconButton } from "../components/ui/Button";
 import { cx } from "../components/ui/cx";
 import { Icon, type IconName } from "../components/ui/Icon";
@@ -49,6 +50,7 @@ export function Layout() {
   const location = useLocation();
   // The drawer is tied to the pathname it was opened on, so navigating closes it without an effect.
   const [openedAt, setOpenedAt] = useState<string | null>(null);
+  const [changingPassword, setChangingPassword] = useState(false);
   const navOpen = openedAt === location.pathname;
   const setNavOpen = (open: boolean) => setOpenedAt(open ? location.pathname : null);
 
@@ -105,6 +107,9 @@ export function Layout() {
           <div className="mb-2 truncate" title={me.data?.username}>
             Signed in as <span className="font-medium text-fg">{me.data?.username ?? "…"}</span>
           </div>
+          <Button size="sm" className="mb-2 w-full" onClick={() => setChangingPassword(true)}>
+            Change password
+          </Button>
           <Button
             size="sm"
             icon="logout"
@@ -116,6 +121,7 @@ export function Layout() {
           </Button>
         </div>
       </aside>
+      <PasswordDialog open={changingPassword} onClose={() => setChangingPassword(false)} username={me.data?.username ?? ""} />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-3 md:px-6">

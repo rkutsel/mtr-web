@@ -95,6 +95,12 @@ export async function installMock(page: Page, options: MockOptions = {}): Promis
     }
     if (!mock.state.loggedIn) return apiError(route, 401, "unauthorized", "Sign in required");
 
+    if (path === "/auth/password" && method === "POST") {
+      const body = JSON.parse(req.postData() ?? "{}") as { current_password?: string };
+      if (body.current_password !== "correct horse") return apiError(route, 403, "forbidden", "the current password is wrong");
+      return route.fulfill({ status: 204 });
+    }
+
     // ---- reads
     if (path === "/settings") return json(route, 200, fx.settings);
     if (path === "/overview") return json(route, 200, { ...fx.overview(now), agents_total: agents.length, targets_total: targets.length });

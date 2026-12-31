@@ -34,6 +34,28 @@ test.describe("authentication", () => {
     await expect(page).toHaveURL(/\/login/);
     expect(mock.mutations).toContain("POST /auth/logout");
   });
+
+  test("changes the password", async ({ page, mockApi, shoot }) => {
+    const mock = await mockApi();
+    await page.goto("/");
+    await page.getByRole("button", { name: "Change password" }).click();
+    const dialog = page.getByRole("dialog", { name: "Change password" });
+    const submit = dialog.getByRole("button", { name: "Change password" });
+
+    await dialog.getByLabel("Current password").fill("correct horse");
+    await dialog.getByLabel("New password", { exact: false }).first().fill("short");
+    await submit.click();
+    await expect(dialog.getByText("Use at least 12 characters.")).toBeVisible();
+    await shoot("change-password");
+    expect(mock.mutations).not.toContain("POST /auth/password");
+
+    await dialog.getByLabel("New password", { exact: false }).first().fill("battery staple 9");
+    await dialog.getByLabel("Repeat new password").fill("battery staple 9");
+    await submit.click();
+    await expect(page.getByText("Password changed")).toBeVisible();
+    await expect(dialog).toBeHidden();
+    expect(mock.mutations).toContain("POST /auth/password");
+  });
 });
 
 test.describe("overview", () => {

@@ -188,6 +188,7 @@ export type ApiErrorBody = { error: string; message: string };
 
 export type LoginRequest = { username: string; password: string };
 export type Me = { username: string };
+export type PasswordChange = { current_password: string; new_password: string };
 
 export type Settings = {
   version: string;

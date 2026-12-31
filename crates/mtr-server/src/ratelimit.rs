@@ -1,5 +1,5 @@
-//! Rate limiters: a sliding window for failed logins and keyed token
-//! buckets for per-agent limits.
+//! Rate limiters: a sliding window for failed logins and enrollments, and
+//! keyed token buckets for per-agent limits.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
@@ -7,22 +7,31 @@ use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Allows `max` FAILED attempts per `window` for each client. An attempt is
-/// counted when it begins, so parallel requests cannot slip past the limit
-/// while their passwords are still being verified. A successful login clears
-/// the client's attempts. IPv6 clients are grouped by /64, the smallest
+/// Allows `max` FAILED attempts per `window` for each client.
+///
+/// Logins use [`try_begin`](Self::try_begin), which counts an attempt when it
+/// begins, so parallel requests cannot slip past the limit while their
+/// passwords are still being verified; a success clears the client's attempts.
+/// Enrollments use [`check`](Self::check) and [`record`](Self::record), which
+/// count only real failures, so a fleet that enrolls at once from behind one
+/// address is never refused. IPv6 clients are grouped by /64, the smallest
 /// network a single client usually controls.
 #[derive(Debug)]
-pub struct LoginLimiter {
+pub struct FailureLimiter {
     max: usize,
     window: Duration,
     failures: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
 }
 
-impl LoginLimiter {
-    /// 10 failures per 60 seconds, as specified by the contract.
-    pub fn standard() -> Self {
+impl FailureLimiter {
+    /// Logins: 10 failures per 60 seconds, as specified by the contract.
+    pub fn login() -> Self {
         Self::new(10, Duration::from_secs(60))
+    }
+
+    /// Enrollments: 30 failures per 60 seconds.
+    pub fn enrollment() -> Self {
+        Self::new(30, Duration::from_secs(60))
     }
 
     /// A limiter with explicit limits.
@@ -53,19 +62,50 @@ impl LoginLimiter {
         }
         let q = map.entry(client_key(ip)).or_default();
         self.expire(q, now);
-        if q.len() >= self.max {
-            let oldest = q.front().copied().unwrap_or(now);
-            return Err(self
-                .window
-                .saturating_sub(now.saturating_duration_since(oldest)));
+        if let Some(retry_after) = self.refusal(q, now) {
+            return Err(retry_after);
         }
         q.push_back(now);
         Ok(())
     }
 
+    /// `Err(retry_after)` when the client used up its failures within the
+    /// window. Counts nothing.
+    pub fn check(&self, ip: IpAddr) -> Result<(), Duration> {
+        self.check_at(ip, Instant::now())
+    }
+
+    /// Like [`check`](Self::check) with an explicit clock (for tests).
+    pub fn check_at(&self, ip: IpAddr, now: Instant) -> Result<(), Duration> {
+        let mut map = self.lock();
+        let Some(q) = map.get_mut(&client_key(ip)) else {
+            return Ok(());
+        };
+        self.expire(q, now);
+        self.refusal(q, now).map_or(Ok(()), Err)
+    }
+
+    /// Counts a failure that was let through by [`check`](Self::check).
+    pub fn record(&self, ip: IpAddr) {
+        // A client that is already at the limit needs no further entries.
+        let _ = self.try_begin(ip);
+    }
+
     /// Forgets the failures of `ip` (after a successful login).
     pub fn clear(&self, ip: IpAddr) {
         self.lock().remove(&client_key(ip));
+    }
+
+    /// How long a client with these failures has to wait, if at all.
+    fn refusal(&self, q: &VecDeque<Instant>, now: Instant) -> Option<Duration> {
+        if q.len() < self.max {
+            return None;
+        }
+        let oldest = q.front().copied().unwrap_or(now);
+        Some(
+            self.window
+                .saturating_sub(now.saturating_duration_since(oldest)),
+        )
     }
 
     fn expire(&self, q: &mut VecDeque<Instant>, now: Instant) {
@@ -174,7 +214,7 @@ mod tests {
 
     #[test]
     fn blocks_the_eleventh_attempt_after_ten_failures() {
-        let l = LoginLimiter::standard();
+        let l = FailureLimiter::login();
         let t0 = Instant::now();
         for i in 0..10 {
             assert!(l.try_begin_at(ip(1), t0 + Duration::from_secs(i)).is_ok());
@@ -187,7 +227,7 @@ mod tests {
 
     #[test]
     fn success_clears_failures() {
-        let l = LoginLimiter::new(3, Duration::from_secs(60));
+        let l = FailureLimiter::new(3, Duration::from_secs(60));
         for _ in 0..3 {
             assert!(l.try_begin(ip(1)).is_ok());
         }
@@ -198,7 +238,7 @@ mod tests {
 
     #[test]
     fn window_slides_and_clients_are_independent() {
-        let l = LoginLimiter::new(2, Duration::from_secs(60));
+        let l = FailureLimiter::new(2, Duration::from_secs(60));
         let t0 = Instant::now();
         assert!(l.try_begin_at(ip(1), t0).is_ok());
         assert!(l.try_begin_at(ip(1), t0).is_ok());
@@ -209,7 +249,7 @@ mod tests {
 
     #[test]
     fn blocked_attempts_do_not_extend_the_block() {
-        let l = LoginLimiter::new(1, Duration::from_secs(10));
+        let l = FailureLimiter::new(1, Duration::from_secs(10));
         let t0 = Instant::now();
         assert!(l.try_begin_at(ip(1), t0).is_ok());
         for s in 1..10 {
@@ -219,8 +259,23 @@ mod tests {
     }
 
     #[test]
+    fn check_counts_nothing_and_record_does() {
+        let l = FailureLimiter::new(2, Duration::from_secs(60));
+        for _ in 0..5 {
+            assert!(l.check(ip(1)).is_ok());
+        }
+        l.record(ip(1));
+        assert!(l.check(ip(1)).is_ok());
+        l.record(ip(1));
+        assert!(l.check(ip(1)).is_err());
+        assert!(l.check(ip(2)).is_ok());
+        let later = Instant::now() + Duration::from_secs(61);
+        assert!(l.check_at(ip(1), later).is_ok());
+    }
+
+    #[test]
     fn ipv6_clients_share_the_limit_of_their_64() {
-        let l = LoginLimiter::new(1, Duration::from_secs(60));
+        let l = FailureLimiter::new(1, Duration::from_secs(60));
         let v6 = |s: &str| s.parse::<IpAddr>().expect("ip");
         assert!(l.try_begin(v6("2001:db8:0:1::1")).is_ok());
         assert!(l.try_begin(v6("2001:db8:0:1:ffff::2")).is_err());

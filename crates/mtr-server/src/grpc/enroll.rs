@@ -32,6 +32,13 @@ pub(super) async fn enroll(
     state: &AppState,
     request: Request<pb::EnrollRequest>,
 ) -> Result<Response<pb::EnrollResponse>, Status> {
+    let peer_ip = request.remote_addr().map(|a| a.ip());
+    if let Some(Err(retry_after)) = peer_ip.map(|ip| state.enroll_limiter.check(ip)) {
+        return Err(Status::resource_exhausted(format!(
+            "too many failed enrollments, retry in {} s",
+            retry_after.as_secs().max(1)
+        )));
+    }
     let req = request.into_inner();
     if req.token.is_empty() || req.token.len() > MAX_TOKEN_BYTES {
         return Err(Status::unauthenticated("invalid enrollment token"));
@@ -70,7 +77,13 @@ pub(super) async fn enroll(
         .await
         .map_err(db_err)?
     else {
-        tracing::warn!("enrollment with an unknown, expired, revoked or used-up token");
+        if let Some(ip) = peer_ip {
+            state.enroll_limiter.record(ip);
+        }
+        tracing::warn!(
+            ?peer_ip,
+            "enrollment with an unknown, expired, revoked or used-up token"
+        );
         return Err(Status::unauthenticated("invalid enrollment token"));
     };
     let issued = state

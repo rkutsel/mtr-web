@@ -149,6 +149,7 @@ pub fn router(state: AppState, web: WebSource) -> Router {
     let timed = Router::new()
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
+        .route("/auth/password", post(auth::change_password))
         .route("/settings", get(meta::settings))
         .route("/overview", get(meta::overview))
         .route("/agents", get(agents::list))

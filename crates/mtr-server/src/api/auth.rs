@@ -1,4 +1,6 @@
-//! Login, logout, `me` and the session middleware.
+//! Login, logout, `me`, password change and the session middleware.
+
+use std::net::IpAddr;
 
 use axum::Json;
 use axum::extract::{Request, State};
@@ -9,6 +11,7 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use super::{ClientIp, ForwardedHttps, J};
 use crate::db::users::{self, SessionUser};
@@ -23,6 +26,15 @@ pub const COOKIE_NAME: &str = "mtr_session";
 pub(super) struct LoginRequest {
     username: String,
     password: String,
+}
+
+/// Shortest and longest accepted new password, in characters.
+const PASSWORD_CHARS: std::ops::RangeInclusive<usize> = 12..=256;
+
+#[derive(Deserialize)]
+pub(super) struct PasswordChange {
+    current_password: String,
+    new_password: String,
 }
 
 #[derive(Serialize)]
@@ -66,6 +78,33 @@ fn build_session_cookie(token: String, ttl_hours: u32, secure: bool) -> Cookie<'
 #[derive(Debug, Clone)]
 pub(super) struct SessionHash(pub Vec<u8>);
 
+/// Counts a password attempt right away; a success clears it again.
+fn begin_attempt(state: &AppState, ip: IpAddr) -> ApiResult<()> {
+    state.login_limiter.try_begin(ip).map_err(|retry_after| {
+        ApiError::RateLimited(format!(
+            "too many login attempts, retry in {} s",
+            retry_after.as_secs().max(1)
+        ))
+    })
+}
+
+/// Starts a session for a user whose password was verified against
+/// `password_hash`; `None` when the password has changed since.
+async fn start_session(
+    state: &AppState,
+    jar: CookieJar,
+    user_id: Uuid,
+    password_hash: &str,
+    https: bool,
+) -> ApiResult<Option<CookieJar>> {
+    let token = password::random_token(32);
+    let expires = Utc::now() + chrono::Duration::hours(i64::from(state.config.session_ttl_hours));
+    let hash = token_hash(&token);
+    let created =
+        users::create_session(&state.pool, &hash, user_id, password_hash, expires).await?;
+    Ok(created.then(|| jar.add(session_cookie(state, token, https))))
+}
+
 /// `POST /auth/login`.
 pub(super) async fn login(
     State(state): State<AppState>,
@@ -74,13 +113,7 @@ pub(super) async fn login(
     jar: CookieJar,
     J(req): J<LoginRequest>,
 ) -> ApiResult<(CookieJar, Json<UserBody>)> {
-    // Counts the attempt right away; a success clears it again.
-    if let Err(retry_after) = state.login_limiter.try_begin(ip) {
-        return Err(ApiError::RateLimited(format!(
-            "too many login attempts, retry in {} s",
-            retry_after.as_secs().max(1)
-        )));
-    }
+    begin_attempt(&state, ip)?;
     let user = users::find_by_username(&state.pool, req.username.trim()).await?;
     // Always verify against some hash so timing does not reveal whether the
     // user exists.
@@ -95,10 +128,9 @@ pub(super) async fn login(
     };
     state.login_limiter.clear(ip);
 
-    let token = password::random_token(32);
-    let expires = Utc::now() + chrono::Duration::hours(i64::from(state.config.session_ttl_hours));
-    users::create_session(&state.pool, &token_hash(&token), user.id, expires).await?;
-    let jar = jar.add(session_cookie(&state, token, https));
+    let jar = start_session(&state, jar, user.id, &user.password_hash, https)
+        .await?
+        .ok_or(ApiError::InvalidCredentials)?;
     Ok((
         jar,
         Json(UserBody {
@@ -120,6 +152,64 @@ pub(super) async fn logout(
     }
     let removal = Cookie::build((COOKIE_NAME, "")).path("/").build();
     Ok((jar.remove(removal), StatusCode::NO_CONTENT))
+}
+
+/// `POST /auth/password`: changes the password of the signed-in user, ends all
+/// of the user's sessions and starts a new one for the caller.
+pub(super) async fn change_password(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    ForwardedHttps(https): ForwardedHttps,
+    axum::Extension(session): axum::Extension<SessionUser>,
+    axum::Extension(SessionHash(own)): axum::Extension<SessionHash>,
+    jar: CookieJar,
+    J(req): J<PasswordChange>,
+) -> ApiResult<(CookieJar, StatusCode)> {
+    if !PASSWORD_CHARS.contains(&req.new_password.chars().count()) {
+        return Err(ApiError::invalid(format!(
+            "the new password must have {} to {} characters",
+            PASSWORD_CHARS.start(),
+            PASSWORD_CHARS.end()
+        )));
+    }
+    if req.new_password == req.current_password {
+        return Err(ApiError::invalid(
+            "the new password must differ from the current one",
+        ));
+    }
+    // A stolen session must not be a way to guess the password either.
+    begin_attempt(&state, ip)?;
+    let user = users::find_by_username(&state.pool, &session.username)
+        .await?
+        .ok_or_else(|| ApiError::not_found("user"))?;
+    let valid = password::verify(req.current_password, user.password_hash.clone())
+        .await
+        .ok_or(ApiError::Busy)?;
+    if !valid {
+        // Not a 401: the session itself is fine.
+        return Err(ApiError::Forbidden(
+            "the current password is wrong".to_owned(),
+        ));
+    }
+    state.login_limiter.clear(ip);
+
+    let conflict = || ApiError::Conflict("the password was changed meanwhile".to_owned());
+    let new_hash = password::hash(req.new_password)
+        .await
+        .map_err(ApiError::internal)?;
+    let ended = users::change_password(&state.pool, user.id, &user.password_hash, &new_hash)
+        .await?
+        .ok_or_else(conflict)?;
+    // Close the other sessions' event streams right away. The caller's own
+    // streams end at their next check, once the browser has the new cookie.
+    for hash in ended.iter().filter(|h| **h != own) {
+        state.session_watch.end(hash);
+    }
+    tracing::info!(username = %user.username, "password changed");
+    let jar = start_session(&state, jar, user.id, &new_hash, https)
+        .await?
+        .ok_or_else(conflict)?;
+    Ok((jar, StatusCode::NO_CONTENT))
 }
 
 /// `GET /auth/me`.

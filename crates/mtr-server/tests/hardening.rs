@@ -1,7 +1,7 @@
 //! Hardening: pool isolation and load shedding, windowed paths,
 //! bucketed series semantics, health, response headers,
-//! target limits, overview counters, cookies, the failed-login
-//! limiter, SSE revalidation and large deletes.
+//! target limits, overview counters, cookies, the failure limiters,
+//! password changes, SSE revalidation and large deletes.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -729,6 +729,138 @@ async fn parallel_logins_cannot_outrun_the_limit() {
     let count = |s: StatusCode| attempts.iter().filter(|r| r.status == s).count();
     assert_eq!(count(StatusCode::UNAUTHORIZED), 10);
     assert_eq!(count(StatusCode::TOO_MANY_REQUESTS), 30);
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn failed_enrollments_are_limited_but_valid_ones_never_count() {
+    let env = Env::start().await;
+    env.login().await;
+    let secret = env.token(40).await;
+    let valid = (0..35).map(|i| {
+        let (env, secret) = (&env, &secret);
+        async move { env.enroll_with(secret, &format!("probe-{i}")).await.is_ok() }
+    });
+    let enrolled = futures::future::join_all(valid).await;
+    assert!(enrolled.iter().all(|ok| *ok), "a fleet may enroll at once");
+
+    for i in 0..30 {
+        let err = env
+            .enroll_with("mtr_et_wrong", "x")
+            .await
+            .err()
+            .expect("bad token");
+        assert_eq!(err.code(), tonic::Code::Unauthenticated, "failure {i}");
+    }
+    let err = env.enroll_with(&secret, "x").await.err().expect("limited");
+    assert_eq!(err.code(), tonic::Code::ResourceExhausted);
+    assert!(err.message().contains("retry in"), "{}", err.message());
+    env.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// password change
+// ---------------------------------------------------------------------------
+
+const NEW_PASSWORD: &str = "a-much-better-password";
+
+async fn change_password(http: &common::Http, current: &str, new: &str) -> Resp {
+    http.post(
+        "/api/v1/auth/password",
+        &json!({"current_password": current, "new_password": new}),
+    )
+    .await
+}
+
+async fn login_as(http: &common::Http, password: &str) -> StatusCode {
+    http.post(
+        "/api/v1/auth/login",
+        &json!({"username": "admin", "password": password}),
+    )
+    .await
+    .status
+}
+
+#[tokio::test]
+async fn changing_the_password_ends_every_other_session() {
+    let env = Env::start().await;
+    env.login().await;
+    let other = env.http.other_browser();
+    assert_eq!(login_as(&other, ADMIN_PASSWORD).await, StatusCode::OK);
+    let mut other_events = other.sse("/api/v1/events").await;
+
+    let r = change_password(&env.http, ADMIN_PASSWORD, NEW_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    let cookie = r.headers[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+
+    // The caller goes on with its new session, the other one is gone.
+    assert_eq!(env.http.get("/api/v1/auth/me").await.status, StatusCode::OK);
+    assert_eq!(
+        other.get("/api/v1/auth/me").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        while other_events.next().await.is_some() {}
+    })
+    .await;
+    assert!(ended.is_ok(), "stream still open after the password change");
+    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
+        .fetch_one(env.pool())
+        .await
+        .unwrap();
+    assert_eq!(sessions, 1, "the caller's old session is replaced");
+
+    assert_eq!(
+        login_as(&other, ADMIN_PASSWORD).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(login_as(&other, NEW_PASSWORD).await, StatusCode::OK);
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_password_change_needs_a_session_and_the_current_password() {
+    let env = Env::start().await;
+    let r = change_password(&env.http, ADMIN_PASSWORD, NEW_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+
+    env.login().await;
+    for (current, new) in [
+        (ADMIN_PASSWORD, "too-short"),
+        (ADMIN_PASSWORD, "x".repeat(257).as_str()),
+        (NEW_PASSWORD, NEW_PASSWORD),
+    ] {
+        let r = change_password(&env.http, current, new).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
+    }
+    // Guessing through a stolen session runs into the login limit.
+    for i in 0..10 {
+        let r = change_password(&env.http, "wrong", NEW_PASSWORD).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "failure {i}");
+    }
+    let r = change_password(&env.http, ADMIN_PASSWORD, NEW_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(env.http.get("/api/v1/auth/me").await.status, StatusCode::OK);
+    env.finish().await;
+}
+
+#[tokio::test]
+async fn a_login_verified_before_a_password_change_gets_no_session() {
+    use mtr_server::db::users;
+    let env = Env::start().await;
+    let pool = env.pool();
+    let user = users::find_by_username(pool, "admin")
+        .await
+        .unwrap()
+        .expect("admin");
+    let changed = users::change_password(pool, user.id, &user.password_hash, "new-hash").await;
+    assert!(changed.unwrap().is_some());
+    let expires = Utc::now() + chrono::Duration::hours(1);
+    let stale = users::create_session(pool, b"t", user.id, &user.password_hash, expires).await;
+    assert!(!stale.unwrap());
+    let again = users::change_password(pool, user.id, &user.password_hash, "other").await;
+    assert!(again.unwrap().is_none(), "a stale change is refused");
     env.finish().await;
 }
 

@@ -1,5 +1,6 @@
 //! Startup safety: a lost CA must not silently orphan enrolled agents
-//! and the generated bootstrap password goes to a private file.
+//! and the generated bootstrap password goes to a private file. Also the
+//! `reset-password` command.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -162,6 +163,53 @@ async fn an_existing_password_file_is_never_overwritten() {
         .shutdown()
         .await;
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "precious\n");
+}
+
+/// Runs `mtr-server reset-password` against the database of a test server.
+fn run_reset(db: &TestDb, extra: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_mtr-server"))
+        .env("MTR_DATABASE_URL", &db.url)
+        .arg("reset-password")
+        .args(extra)
+        .output()
+        .expect("run mtr-server")
+}
+
+#[tokio::test]
+async fn reset_password_replaces_a_lost_password_while_the_server_runs() {
+    let db = TestDb::create().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = Server::start(config(&db, dir.path(), &[], true))
+        .await
+        .expect("start");
+    let port = server.http_addr().port();
+    let browser = common::Http::new(port);
+    let login = serde_json::json!({"username": "admin", "password": ADMIN_PASSWORD});
+    let r = browser.post("/api/v1/auth/login", &login).await;
+    assert_eq!(r.status, hyper::StatusCode::OK);
+
+    // An unknown user changes nothing and prints nothing on stdout.
+    let out = run_reset(&db, &["--username", "nobody"]);
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("there is no user 'nobody'"), "{stderr}");
+    let me = browser.get("/api/v1/auth/me").await;
+    assert_eq!(me.status, hyper::StatusCode::OK);
+
+    let out = run_reset(&db, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("1 sessions ended"), "{stderr}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let password = stdout.trim_end();
+    assert!(password.len() >= 20 && !password.contains(char::is_whitespace));
+    assert!(!stderr.contains(password));
+
+    let me = browser.get("/api/v1/auth/me").await;
+    assert_eq!(me.status, hyper::StatusCode::UNAUTHORIZED);
+    assert!(!login_works(port, ADMIN_PASSWORD).await);
+    assert!(login_works(port, password).await);
+    server.shutdown().await;
 }
 
 /// Logs in as the bootstrap admin; whether it worked.

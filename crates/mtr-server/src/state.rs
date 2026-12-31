@@ -18,7 +18,7 @@ use crate::events::{AgentStatusEvent, UiEvent};
 use crate::grpc::convert;
 use crate::hub::Hub;
 use crate::proxy::TrustedProxies;
-use crate::ratelimit::{KeyedBuckets, LoginLimiter};
+use crate::ratelimit::{FailureLimiter, KeyedBuckets};
 
 /// Everything the server shares between tasks.
 pub struct Shared {
@@ -48,7 +48,9 @@ pub struct Shared {
     /// Cancelled on shutdown; ends SSE streams and gRPC sessions.
     pub shutdown: CancellationToken,
     /// Per-IP limiter of login attempts.
-    pub login_limiter: LoginLimiter,
+    pub login_limiter: FailureLimiter,
+    /// Per-IP limiter of enrollments with an invalid token.
+    pub enroll_limiter: FailureLimiter,
     /// A valid hash verified for unknown users, so that login timing does not
     /// reveal whether a username exists.
     pub dummy_hash: String,
@@ -157,7 +159,7 @@ impl AppState {
 }
 
 /// Per-session cancellation tokens: SSE streams subscribe with the hash of
-/// their session token, logout cancels it.
+/// their session token; logout and a password change cancel it.
 #[derive(Debug, Default)]
 pub struct SessionWatch {
     tokens: Mutex<HashMap<Vec<u8>, (CancellationToken, usize)>>,
@@ -187,7 +189,7 @@ impl SessionWatch {
         }
     }
 
-    /// Ends every stream of the session (logout).
+    /// Ends every stream of the session (logout, password change).
     pub fn end(&self, hash: &[u8]) {
         if let Some((token, _)) = self.lock().remove(hash) {
             token.cancel();

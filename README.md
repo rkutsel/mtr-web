@@ -15,7 +15,7 @@ cargo install --path crates/mtr-agent --locked
 mtr-agent trace 1.1.1.1
 ```
 
-On Linux, run `sudo setcap cap_net_raw+ep "$(command -v mtr-agent)"` before tracing.
+If `mtr-agent` is not found, add `~/.cargo/bin` to your PATH. On Linux, run `sudo setcap cap_net_raw+ep "$(command -v mtr-agent)"` before tracing.
 
 **Full demo** (needs Docker)
 
@@ -249,7 +249,8 @@ cat ./data/server/admin-password.txt
 The path is `<MTR_DATA_DIR>/admin-password.txt` (mode 0600). The server never logs
 the password. If it cannot write the file, it prints the password once to
 stderr. Open <http://localhost:8080> and log in as `admin`. Delete the file once
-you have signed in.
+you have signed in. To choose your own password, click Change password at the
+bottom of the navigation. That signs you out everywhere else.
 
 ### 6. Add an agent from the UI
 
@@ -356,10 +357,10 @@ There is no CI config. For a dependency advisory scan run
 
 ## Production server
 
-Run one server instance. The CA files, the login rate limiter and the live agent
-sessions belong to a single process. Do not point two servers at one Postgres
-database. Agents replay their outbox after a restart, so a short outage loses no
-data.
+Run one server instance. The CA files, the login and enrollment rate limits and
+the live agent sessions belong to a single process. Do not point two servers at
+one Postgres database. Agents replay their outbox after a restart, so a short
+outage loses no data.
 
 ### Build
 
@@ -550,6 +551,26 @@ Use the named volume (or a directory owned by uid 10001) so the CA survives
 container replacement. Set `MTR_TRUSTED_PROXIES` to the address your proxy
 presents to the container. With a proxy on the Docker host and the default bridge
 network that is the bridge gateway, usually `172.17.0.1`.
+
+### Reset a lost password
+
+`mtr-server reset-password` gives the admin a new random password, prints it once
+and signs the admin out everywhere. It needs the same `MTR_DATABASE_URL` as the
+server, which can keep running. Pass `--username <name>` for another user.
+
+```sh
+# Docker
+docker exec mtr-server mtr-server reset-password
+
+# systemd
+sudo systemd-run --quiet --pipe --wait -p User=mtr-server \
+  -p EnvironmentFile=/etc/mtr-server/env /usr/local/bin/mtr-server reset-password
+
+# development
+./target/debug/mtr-server reset-password
+```
+
+Then log in and click Change password to choose your own.
 
 ### Health check
 
@@ -826,12 +847,13 @@ not copy. If you lose the CA, every agent must re-enroll (see
 | Agent log: `session ended` with the hint `the server certificate is not signed by the CA this agent enrolled with, or is not valid for the server URL` | The name in `--server` is not in `MTR_GRPC_TLS_NAMES`, a TLS-terminating proxy sits in front of the gRPC port, or the server CA was replaced. | Add the dialled name or IP to `MTR_GRPC_TLS_NAMES` and restart the server. Remove any proxy that terminates TLS on 8443. If the CA was replaced, re-enroll with `enroll --force`. |
 | Agent log: `session ended` with `connecting to https://...`, `connection refused` or a timeout | The agent cannot reach the gRPC port. Firewall, security group, wrong host or port, or the server is down. | From the agent host run `nc -vz <host> 8443`. Open TCP 8443 to the agent. Check `MTR_GRPC_PUBLIC_URL` and the `--server` value. |
 | `enrollment rejected by server: invalid enrollment token` | The token is unknown, expired, revoked or used up. Tokens are single use and expire after 24 hours by default. | Create a new token in Agents > Add agent. |
+| `enrollment rejected by server: too many failed enrollments, retry in N s` | More than 30 enrollments with an invalid token arrived from this address within a minute. Behind a load balancer or NAT all agents share one address. | Stop whatever retries with the bad token, wait a minute and enroll again. |
 | `this agent is already enrolled (...): use --force to enroll again` | The data directory already has an identity. | Use `--force` only if you mean to replace it. |
 | `this agent is not enrolled in data directory ...` | The agent looks in a different data directory than the one you enrolled into. On Linux a root process defaults to `/var/lib/mtr-agent`, and others to `./data/agent`. | Pass the same `--data-dir` (or `MTR_AGENT_DATA_DIR`) to `enroll` and `run`. Under systemd enroll as root first. |
 | Linux ICMP targets show no data. The log shows `Protocol not available (os error 92)` or `unprivileged ICMP is not supported on Linux` | Unprivileged ICMP does not work on Linux with this probe engine. The agent has no `CAP_NET_RAW`. | Run as root, use the systemd unit, or `setcap cap_net_raw+ep` the binary. Use `--privilege-mode privileged` to fail loudly. Check that the container does not set `no-new-privileges`. |
 | A UDP target is rejected: `UDP probing needs raw sockets` | Unprivileged mode cannot read the ICMP replies UDP probes trigger. | Give the agent `CAP_NET_RAW` and use `--privilege-mode privileged` or `auto`. |
 | A target shows as rejected on the agent detail page | The agent refuses private, loopback and link-local destinations, or an unsupported protocol in this mode. The reason text is on the agent page. | For private targets set `MTR_ALLOW_PRIVATE_TARGETS=true` on the server and `--allow-private-targets` (or `MTR_AGENT_ALLOW_PRIVATE_TARGETS=true`) on the agent. Restart both. |
-| You do not know the admin password | The server generated it on first start. | Read `<MTR_DATA_DIR>/admin-password.txt` (`./data/server/admin-password.txt` in development). In Docker run `docker exec mtr-server cat /var/lib/mtr-server/admin-password.txt`. If the file was never written, check stderr from the first start. The bootstrap runs only while the users table is empty. |
+| You do not know the admin password | The server generated it on first start. | Read `<MTR_DATA_DIR>/admin-password.txt` (`./data/server/admin-password.txt` in development). In Docker run `docker exec mtr-server cat /var/lib/mtr-server/admin-password.txt`. If the file was never written, check stderr from the first start. The bootstrap runs only while the users table is empty. If the file is gone or outdated, [reset the password](#reset-a-lost-password). |
 | The server exits with `CA files missing but N agents are enrolled` | `MTR_DATA_DIR/ca` is empty or missing, usually because the server started from a different directory or without its volume. | Restore `ca/` from backup or mount the right volume. As a last resort set `MTR_CA_REGENERATE=true` once. All agents must then re-enroll. |
 | Login returns 429 `too many login attempts, retry in N s` for several users | The limit is 10 failed attempts per 60 seconds per client IP. Behind a proxy every user has the proxy IP. | Set `MTR_TRUSTED_PROXIES` to the proxy address and make the proxy send `X-Forwarded-For`. |
 | Login succeeds but the UI returns to the login page | `MTR_COOKIE_SECURE=true` (or a proxy forwarding `X-Forwarded-Proto: https`) with a browser on plain `http://`. | Browse the `https://` URL, or unset `MTR_COOKIE_SECURE`. |
@@ -912,14 +934,16 @@ The agent reads `RUST_LOG` as well (default `info`).
   URI SAN carries the agent id. Re-issuing a certificate revokes the previous
   one. Disabling an agent in the UI disconnects it and rejects reconnects.
 * **Enrollment tokens** (`mtr_et_...`) are shown once, stored only as SHA-256,
-  and are single use by default, expiring and revocable.
+  and are single use by default, expiring and revocable. Repeated attempts with
+  an invalid token are rate limited per address.
 * **Agents only run predefined measurements** (scheduled and ad-hoc MTR, local
   history queries). Both server and agent refuse loopback, private, link-local
   and other reserved destinations unless private targets are explicitly
   allowed on both sides. The agent re-checks every resolved address.
 * **UI auth.** argon2id passwords, random session tokens in `HttpOnly`,
   `SameSite=Strict` cookies (only a hash is stored), a CSRF guard (`x-mtr-client:
-  web` on every non-GET API call), and a login rate limit.
+  web` on every non-GET API call), and a login rate limit. Changing a
+  password ends the user's other sessions, and resetting it ends all of them.
 
 ## Project layout
 
