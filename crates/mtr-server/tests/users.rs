@@ -89,6 +89,7 @@ async fn each_role_reaches_only_its_routes() {
         ("admin", "GET", "/enrollment-tokens".to_owned()),
         ("admin", "POST", "/enrollment-tokens".to_owned()),
         ("admin", "DELETE", format!("/enrollment-tokens/{id}")),
+        ("admin", "GET", "/audit".to_owned()),
         ("admin", "GET", "/users".to_owned()),
         ("admin", "POST", "/users".to_owned()),
         ("admin", "PATCH", format!("/users/{id}")),
@@ -205,21 +206,25 @@ async fn one_active_admin_always_remains() {
 
     // Two admins removed at the same time: one of the changes is refused.
     use mtr_server::db::users::{self, Role, UpdateOutcome};
+    let update = async |id, role, disabled| {
+        let mut tx = env.pool().begin().await.unwrap();
+        let outcome = users::update(&mut tx, id, role, disabled).await.unwrap();
+        tx.commit().await.unwrap();
+        outcome
+    };
     let ids = [
         admin["id"].as_str().unwrap().parse::<Uuid>().unwrap(),
         second.parse().unwrap(),
     ];
     for _ in 0..10 {
         for id in ids {
-            users::update(env.pool(), id, Some(Role::Admin), Some(false))
-                .await
-                .unwrap();
+            update(id, Some(Role::Admin), Some(false)).await;
         }
         let (a, b) = tokio::join!(
-            users::update(env.pool(), ids[0], Some(Role::Viewer), None),
-            users::update(env.pool(), ids[1], None, Some(true)),
+            update(ids[0], Some(Role::Viewer), None),
+            update(ids[1], None, Some(true)),
         );
-        let refused = [a.unwrap(), b.unwrap()]
+        let refused = [a, b]
             .iter()
             .filter(|o| matches!(o, UpdateOutcome::LastAdmin))
             .count();

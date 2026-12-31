@@ -1,7 +1,7 @@
 //! Targets and their agent assignments.
 
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::api::types::TargetJson;
@@ -114,6 +114,16 @@ pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<TargetRow>, sqlx::Err
         .await
 }
 
+/// Reads a target and locks its row until the transaction ends.
+pub async fn lock(conn: &mut PgConnection, id: Uuid) -> Result<Option<TargetRow>, sqlx::Error> {
+    sqlx::query_as(super::sql!(
+        "{TARGET_SELECT} WHERE t.id = $1 FOR UPDATE OF t"
+    ))
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+}
+
 /// Targets an agent must run: `enabled AND (all_agents OR assigned)`.
 pub async fn for_agent(
     pool: &PgPool,
@@ -166,13 +176,13 @@ pub async fn matching(
 }
 
 async fn set_assignments(
-    tx: &mut Transaction<'_, Postgres>,
+    conn: &mut PgConnection,
     target_id: Uuid,
     agent_ids: &[Uuid],
 ) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM target_assignments WHERE target_id = $1")
         .bind(target_id)
-        .execute(&mut **tx)
+        .execute(&mut *conn)
         .await?;
     if !agent_ids.is_empty() {
         sqlx::query(
@@ -181,15 +191,18 @@ async fn set_assignments(
         )
         .bind(target_id)
         .bind(agent_ids)
-        .execute(&mut **tx)
+        .execute(&mut *conn)
         .await?;
     }
     Ok(())
 }
 
-/// Creates a target.
-pub async fn insert(pool: &PgPool, id: Uuid, v: &TargetValues) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
+/// Creates a target. `conn` must be in a transaction.
+pub async fn insert(
+    conn: &mut PgConnection,
+    id: Uuid,
+    v: &TargetValues,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO targets (id, name, host, protocol, port, interval_s, rounds, max_ttl,
                               multipath, address_family, all_agents, enabled)
@@ -207,16 +220,18 @@ pub async fn insert(pool: &PgPool, id: Uuid, v: &TargetValues) -> Result<(), sql
     .bind(&v.address_family)
     .bind(v.all_agents)
     .bind(v.enabled)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    set_assignments(&mut tx, id, &v.agent_ids).await?;
-    tx.commit().await
+    set_assignments(conn, id, &v.agent_ids).await
 }
 
-/// Replaces a target. Returns whether it exists.
-pub async fn replace(pool: &PgPool, id: Uuid, v: &TargetValues) -> Result<bool, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let done = sqlx::query(
+/// Replaces a target. `conn` must be in a transaction.
+pub async fn replace(
+    conn: &mut PgConnection,
+    id: Uuid,
+    v: &TargetValues,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
         "UPDATE targets SET name = $2, host = $3, protocol = $4, port = $5, interval_s = $6,
                 rounds = $7, max_ttl = $8, multipath = $9, address_family = $10,
                 all_agents = $11, enabled = $12, updated_at = now()
@@ -234,14 +249,9 @@ pub async fn replace(pool: &PgPool, id: Uuid, v: &TargetValues) -> Result<bool, 
     .bind(&v.address_family)
     .bind(v.all_agents)
     .bind(v.enabled)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    if done.rows_affected() == 0 {
-        return Ok(false);
-    }
-    set_assignments(&mut tx, id, &v.agent_ids).await?;
-    tx.commit().await?;
-    Ok(true)
+    set_assignments(conn, id, &v.agent_ids).await
 }
 
 /// Rows removed per statement when deleting a target's history, so that no
@@ -261,20 +271,20 @@ async fn delete_run_batch(pool: &PgPool, id: Uuid) -> Result<u64, sqlx::Error> {
     .rows_affected())
 }
 
-/// Deletes a target. Its run summaries go first, in batches of
-/// [`DELETE_BATCH`], so the final `DELETE` (which cascades to the small
-/// tables) is quick. Returns whether the target existed.
-pub async fn delete(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
-    if get(pool, id).await?.is_none() {
-        return Ok(false);
-    }
+/// Deletes the run summaries of a target in batches of [`DELETE_BATCH`], so
+/// that the following [`delete`] is quick.
+pub async fn delete_runs(pool: &PgPool, id: Uuid) -> Result<(), sqlx::Error> {
     while delete_run_batch(pool, id).await? >= u64::try_from(DELETE_BATCH).unwrap_or(u64::MAX) {}
-    Ok(sqlx::query("DELETE FROM targets WHERE id = $1")
+    Ok(())
+}
+
+/// Deletes a target and what is left of its history. Call [`delete_runs`] first.
+pub async fn delete(conn: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM targets WHERE id = $1")
         .bind(id)
-        .execute(pool)
-        .await?
-        .rows_affected()
-        == 1)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// Which of `candidates` are enabled targets assigned to the agent

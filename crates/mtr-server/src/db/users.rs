@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 /// What a user may do. Each role includes the ones before it.
@@ -77,6 +77,14 @@ pub async fn find_by_username(
     .await
 }
 
+/// The name of a user.
+pub async fn username(conn: &mut PgConnection, id: Uuid) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+}
+
 /// All users by name.
 pub async fn list(pool: &PgPool) -> Result<Vec<UserRow>, sqlx::Error> {
     sqlx::query_as(sql!(
@@ -89,7 +97,7 @@ pub async fn list(pool: &PgPool) -> Result<Vec<UserRow>, sqlx::Error> {
 /// Creates a user; `None` when the name is taken. Names that differ only in
 /// case count as taken, so that nobody can pose as someone else.
 pub async fn create(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     id: Uuid,
     username: &str,
     password_hash: &str,
@@ -106,7 +114,7 @@ pub async fn create(
     .bind(username)
     .bind(password_hash)
     .bind(role)
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await
 }
 
@@ -119,6 +127,8 @@ pub enum UpdateOutcome {
     LastAdmin,
     /// Done.
     Updated {
+        /// The user before the change.
+        before: UserRow,
         /// The user after the change.
         user: UserRow,
         /// Token hashes of the sessions that were ended.
@@ -127,26 +137,35 @@ pub enum UpdateOutcome {
 }
 
 /// Changes the role and/or the disabled state. Disabling ends all sessions.
+/// `conn` must be in a transaction, which the caller commits.
 pub async fn update(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     id: Uuid,
     role: Option<Role>,
     disabled: Option<bool>,
 ) -> Result<UpdateOutcome, sqlx::Error> {
-    let mut tx = pool.begin().await?;
     // Locking every active admin makes concurrent changes take turns, so two
     // admins cannot remove each other at the same time.
     let admins: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM users WHERE role = 'admin' AND disabled_at IS NULL
          ORDER BY id FOR UPDATE",
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *conn)
     .await?;
     let loses_admin = disabled == Some(true) || role.is_some_and(|r| r != Role::Admin);
     if loses_admin && admins == [id] {
         return Ok(UpdateOutcome::LastAdmin);
     }
-    let user: Option<UserRow> = sqlx::query_as(sql!(
+    let before: Option<UserRow> = sqlx::query_as(sql!(
+        "SELECT {USER_COLUMNS} FROM users WHERE id = $1 FOR UPDATE"
+    ))
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(before) = before else {
+        return Ok(UpdateOutcome::NotFound);
+    };
+    let user: UserRow = sqlx::query_as(sql!(
         "UPDATE users SET
            role = COALESCE($2, role),
            disabled_at = CASE $3 WHEN true THEN COALESCE(disabled_at, now())
@@ -157,25 +176,22 @@ pub async fn update(
     .bind(id)
     .bind(role)
     .bind(disabled)
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *conn)
     .await?;
-    let Some(user) = user else {
-        return Ok(UpdateOutcome::NotFound);
-    };
     let ended = if user.disabled {
-        end_sessions(&mut tx, id).await?
+        end_sessions(conn, id).await?
     } else {
         Vec::new()
     };
-    tx.commit().await?;
-    Ok(UpdateOutcome::Updated { user, ended })
+    Ok(UpdateOutcome::Updated {
+        before,
+        user,
+        ended,
+    })
 }
 
 /// Deletes all sessions of a user; returns their token hashes.
-async fn end_sessions(
-    conn: &mut sqlx::PgConnection,
-    user_id: Uuid,
-) -> Result<Vec<Vec<u8>>, sqlx::Error> {
+async fn end_sessions(conn: &mut PgConnection, user_id: Uuid) -> Result<Vec<Vec<u8>>, sqlx::Error> {
     sqlx::query_scalar("DELETE FROM sessions WHERE user_id = $1 RETURNING token_hash")
         .bind(user_id)
         .fetch_all(conn)
@@ -185,7 +201,7 @@ async fn end_sessions(
 /// Inserts the first user, an admin, but only when the table is still empty. Returns
 /// whether a row was created (several servers may race on first start).
 pub async fn create_if_none(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     id: Uuid,
     username: &str,
     password_hash: &str,
@@ -198,7 +214,7 @@ pub async fn create_if_none(
     .bind(id)
     .bind(username)
     .bind(password_hash)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(done.rows_affected() == 1)
 }
@@ -208,7 +224,7 @@ pub async fn create_if_none(
 /// changed since or the user is disabled: the row lock makes a login and such
 /// a change take turns, so a login cannot outlive the change.
 pub async fn create_session(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     token_hash: &[u8],
     user_id: Uuid,
     password_hash: &str,
@@ -223,55 +239,52 @@ pub async fn create_session(
     .bind(user_id)
     .bind(password_hash)
     .bind(expires_at)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(done.rows_affected() == 1)
 }
 
 /// Replaces the password hash of a user and ends all of the user's sessions.
 /// Returns the token hashes of the ended sessions, or `None`, changing
-/// nothing, when the stored hash is no longer `old_hash`.
+/// nothing, when the stored hash is no longer `old_hash`. `conn` must be in a
+/// transaction, which the caller commits.
 pub async fn change_password(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     user_id: Uuid,
     old_hash: &str,
     new_hash: &str,
 ) -> Result<Option<Vec<Vec<u8>>>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
     let updated =
         sqlx::query("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2")
             .bind(user_id)
             .bind(old_hash)
             .bind(new_hash)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await?;
     if updated.rows_affected() == 0 {
         return Ok(None);
     }
-    let ended = end_sessions(&mut tx, user_id).await?;
-    tx.commit().await?;
+    let ended = end_sessions(conn, user_id).await?;
     Ok(Some(ended))
 }
 
 /// Replaces the password hash of a user whatever it was, and ends all of the
 /// user's sessions. Returns their token hashes, or `None` when there is no
-/// such user.
+/// such user. `conn` must be in a transaction, which the caller commits.
 pub async fn reset_password(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     user_id: Uuid,
     new_hash: &str,
 ) -> Result<Option<Vec<Vec<u8>>>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
     let updated = sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
         .bind(user_id)
         .bind(new_hash)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
     if updated.rows_affected() == 0 {
         return Ok(None);
     }
-    let ended = end_sessions(&mut tx, user_id).await?;
-    tx.commit().await?;
+    let ended = end_sessions(conn, user_id).await?;
     Ok(Some(ended))
 }
 

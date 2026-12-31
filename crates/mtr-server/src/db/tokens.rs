@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::api::types::EnrollmentTokenJson;
@@ -32,7 +32,7 @@ pub async fn list(pool: &PgPool) -> Result<Vec<EnrollmentTokenJson>, sqlx::Error
 
 /// Stores a new token.
 pub async fn insert(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     id: Uuid,
     name: &str,
     secret_hash: &[u8],
@@ -51,34 +51,31 @@ pub async fn insert(
     .bind(created_by)
     .bind(expires_at)
     .bind(max_uses)
-    .fetch_one(pool)
+    .fetch_one(conn)
     .await
 }
 
-/// Revokes a token. Returns whether it exists.
-pub async fn revoke(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
-    Ok(
-        sqlx::query("UPDATE enrollment_tokens SET revoked = true WHERE id = $1")
-            .bind(id)
-            .execute(pool)
-            .await?
-            .rows_affected()
-            == 1,
-    )
+/// Revokes a token. Returns its name if it exists.
+pub async fn revoke(conn: &mut PgConnection, id: Uuid) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("UPDATE enrollment_tokens SET revoked = true WHERE id = $1 RETURNING name")
+        .bind(id)
+        .fetch_optional(conn)
+        .await
 }
 
-/// Atomically uses one enrollment of a valid token; returns its id.
+/// Atomically uses one enrollment of a valid token; returns its id
+/// and name.
 ///
 /// The conditional update makes concurrent enrollments race safely: at most
 /// `max_uses` of them succeed.
 pub async fn consume(
     tx: &mut Transaction<'_, Postgres>,
     secret_hash: &[u8],
-) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
+) -> Result<Option<(Uuid, String)>, sqlx::Error> {
+    sqlx::query_as(
         "UPDATE enrollment_tokens SET uses = uses + 1
           WHERE secret_hash = $1 AND NOT revoked AND expires_at > now() AND uses < max_uses
-          RETURNING id",
+          RETURNING id, name",
     )
     .bind(secret_hash)
     .fetch_optional(&mut **tx)

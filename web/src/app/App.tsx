@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router";
 import { Toaster } from "../components/ui/Toaster";
 import { AgentDetailPage } from "../pages/AgentDetailPage";
 import { AgentsPage } from "../pages/AgentsPage";
+import { AuditPage } from "../pages/AuditPage";
 import { ChangesPage } from "../pages/ChangesPage";
 import { LiveMtrPage } from "../pages/LiveMtrPage";
 import { LoginPage } from "../pages/LoginPage";
@@ -33,6 +34,7 @@ export function App() {
             <Route path="mtr" element={<LiveMtrPage />} />
             <Route path="changes" element={<ChangesPage />} />
             <Route path="users" element={<UsersPage />} />
+            <Route path="audit" element={<AuditPage />} />
             <Route path="overview" element={<Navigate to="/" replace />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>

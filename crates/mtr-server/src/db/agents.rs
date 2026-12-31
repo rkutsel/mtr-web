@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use sqlx::types::Json;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::api::types::{AgentJson, RejectedTargetJson};
@@ -92,6 +93,31 @@ pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<AgentRow>, sqlx::Erro
         .await
 }
 
+/// The fields of an agent that users can change, for the audit log.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+#[allow(missing_docs)]
+pub struct AgentSettings {
+    pub name: String,
+    pub region: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub labels: Json<BTreeMap<String, String>>,
+    pub status: String,
+}
+
+/// Reads the settings of an agent and locks its row until the transaction ends.
+pub async fn lock_settings(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<AgentSettings>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT name, region, lat, lon, labels, status FROM agents WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+}
+
 /// Fields of a validated `PATCH /agents/{id}`.
 #[derive(Debug, Default)]
 pub struct AgentUpdate {
@@ -109,9 +135,9 @@ pub struct AgentUpdate {
     pub status: Option<String>,
 }
 
-/// Applies an update in one statement. Returns whether the agent exists.
-pub async fn update(pool: &PgPool, id: Uuid, u: &AgentUpdate) -> Result<bool, sqlx::Error> {
-    let done = sqlx::query(
+/// Applies an update in one statement.
+pub async fn update(conn: &mut PgConnection, id: Uuid, u: &AgentUpdate) -> Result<(), sqlx::Error> {
+    sqlx::query(
         "UPDATE agents SET
             name   = COALESCE($2, name),
             region = COALESCE($3, region),
@@ -130,19 +156,18 @@ pub async fn update(pool: &PgPool, id: Uuid, u: &AgentUpdate) -> Result<bool, sq
     .bind(u.lon.flatten())
     .bind(u.labels.as_ref().map(Json))
     .bind(u.status.as_deref())
-    .execute(pool)
+    .execute(conn)
     .await?;
-    Ok(done.rows_affected() == 1)
+    Ok(())
 }
 
-/// Deletes an agent (history cascades). Returns whether it existed.
-pub async fn delete(pool: &PgPool, id: Uuid) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query("DELETE FROM agents WHERE id = $1")
+/// Deletes an agent (history cascades).
+pub async fn delete(conn: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM agents WHERE id = $1")
         .bind(id)
-        .execute(pool)
-        .await?
-        .rows_affected()
-        == 1)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// Data needed to register an agent at enrollment.

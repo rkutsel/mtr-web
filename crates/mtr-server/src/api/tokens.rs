@@ -1,15 +1,16 @@
 //! Enrollment token management.
 
+use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use axum::{Extension, Json};
 use chrono::Utc;
+use serde_json::json;
 use uuid::Uuid;
 
 use super::{J, P, public_base};
 use crate::api::types::{EnrollmentTokenJson, NewTokenRequest, NewTokenResponse};
+use crate::db::audit::{self, Action, Actor};
 use crate::db::tokens;
-use crate::db::users::SessionUser;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
@@ -54,23 +55,27 @@ fn join_command(ca_url: &str, grpc_url: &str, ca_sha256: &str, secret: &str) -> 
 /// `POST /enrollment-tokens`. The secret is returned exactly once.
 pub(super) async fn create(
     State(state): State<AppState>,
-    Extension(user): Extension<SessionUser>,
+    actor: Actor,
     headers: HeaderMap,
     J(req): J<NewTokenRequest>,
 ) -> ApiResult<(StatusCode, Json<NewTokenResponse>)> {
     let (name, ttl, max_uses) = validate(&req)?;
     let secret = tokens::generate_secret();
     let expires_at = Utc::now() + chrono::Duration::hours(i64::from(ttl));
+    let mut tx = state.pool.begin().await?;
     let token = tokens::insert(
-        &state.pool,
+        &mut tx,
         Uuid::new_v4(),
         &name,
         &tokens::hash_secret(&secret),
-        Some(user.id),
+        actor.id,
         expires_at,
         i32::try_from(max_uses).map_err(ApiError::internal)?,
     )
     .await?;
+    let details = json!({"expires_at": token.expires_at, "max_uses": token.max_uses});
+    let subject = Some((token.id, token.name.as_str()));
+    audit::commit(tx, &actor, Action::TokenCreated, subject, details).await?;
     let join_command = join_command(
         &public_base(&state, &headers),
         &state.config.grpc_public_url,
@@ -88,12 +93,18 @@ pub(super) async fn create(
 }
 
 /// `DELETE /enrollment-tokens/{id}`: revokes the token.
-pub(super) async fn revoke(State(state): State<AppState>, P(id): P<Uuid>) -> ApiResult<StatusCode> {
-    if tokens::revoke(&state.pool, id).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::not_found("enrollment token"))
-    }
+pub(super) async fn revoke(
+    State(state): State<AppState>,
+    actor: Actor,
+    P(id): P<Uuid>,
+) -> ApiResult<StatusCode> {
+    let mut tx = state.pool.begin().await?;
+    let name = tokens::revoke(&mut tx, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("enrollment token"))?;
+    let subject = Some((id, name.as_str()));
+    audit::commit(tx, &actor, Action::TokenRevoked, subject, json!({})).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

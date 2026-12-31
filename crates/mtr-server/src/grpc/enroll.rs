@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::ca::CaError;
 use crate::db::agents::{self, NewAgent};
+use crate::db::audit::{self, Action, Actor};
 use crate::db::tokens;
 use crate::state::AppState;
 
@@ -73,7 +74,7 @@ pub(super) async fn enroll(
 
     // One transaction: a failed CSR must not burn a token use.
     let mut tx = state.ingest_pool.begin().await.map_err(db_err)?;
-    let Some(token_id) = tokens::consume(&mut tx, &tokens::hash_secret(&req.token))
+    let Some((token_id, token_name)) = tokens::consume(&mut tx, &tokens::hash_secret(&req.token))
         .await
         .map_err(db_err)?
     else {
@@ -114,9 +115,16 @@ pub(super) async fn enroll(
     )
     .await
     .map_err(db_err)?;
-    tx.commit().await.map_err(db_err)?;
+    audit::commit(
+        tx,
+        &Actor::other("enrolling agent", peer_ip),
+        Action::AgentEnrolled,
+        Some((agent_id, &name)),
+        serde_json::json!({"token": token_name}),
+    )
+    .await
+    .map_err(db_err)?;
 
-    tracing::info!(%agent_id, %name, "agent enrolled");
     if let Err(err) = state.config_changed("agent_enrolled").await {
         tracing::warn!(error = %err, "propagating enrollment failed");
     }

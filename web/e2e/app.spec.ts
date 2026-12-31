@@ -94,6 +94,31 @@ test.describe("users and roles", () => {
     expect(mock.bodies).toContainEqual({ disabled: true });
   });
 
+  test("an admin searches the audit log", async ({ page, mockApi, shoot }) => {
+    await mockApi();
+    await page.goto("/");
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Audit log" }).click();
+    const rows = page.getByTestId("audit-row");
+    await expect(rows).toHaveCount(6);
+    await expect(rows.first()).toContainText("Interval s: 60 → 30");
+    await shoot("audit");
+    await page.getByRole("button", { name: "Show older entries" }).click();
+    await expect(rows).toHaveCount(8);
+    await expect(page.getByRole("button", { name: "Show older entries" })).toHaveCount(0);
+
+    await page.getByRole("searchbox", { name: "Name" }).fill("NOC");
+    await page.getByRole("button", { name: "Search" }).click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText("Target deleted");
+    await expect(page).toHaveURL(/q=NOC/);
+    await page.getByLabel("Action").selectOption("sign_in");
+    await expect(page.getByText("No entries match these filters")).toBeVisible();
+    await page.getByRole("button", { name: "Clear filters" }).click();
+    await expect(page.getByRole("searchbox", { name: "Name" })).toHaveValue("");
+    await page.getByLabel("Time range").selectOption("24h");
+    await expect(rows).toHaveCount(4);
+  });
+
   test("a viewer sees the data but no controls", async ({ page, mockApi, shoot }) => {
     await mockApi({ role: "viewer" });
     await page.goto("/targets");
@@ -110,6 +135,8 @@ test.describe("users and roles", () => {
     await shoot("agent-detail-viewer");
     await page.goto("/users");
     await expect(page.getByText("Only admins can manage users")).toBeVisible();
+    await page.goto("/audit");
+    await expect(page.getByText("Only admins can see the audit log")).toBeVisible();
     await page.goto("/mtr");
     await expect(page.getByText("Live traces need the operator role")).toBeVisible();
   });

@@ -3,7 +3,7 @@
  * `page.route`. Nothing here talks to a real server.
  */
 import type { Page, Route } from "@playwright/test";
-import type { Agent, EnrollmentToken, NewUser, Role, RouteChange, Target, TargetInput, User, UserPatch } from "../src/api/types";
+import type { Agent, AuditEntry, EnrollmentToken, NewUser, Role, RouteChange, Target, TargetInput, User, UserPatch } from "../src/api/types";
 import * as fx from "./fixtures";
 
 export type MockOptions = {
@@ -124,6 +124,21 @@ export async function installMock(page: Page, options: MockOptions = {}): Promis
       const patch = JSON.parse(req.postData() ?? "{}") as UserPatch;
       users = users.map((u) => (u.id === userMatch[1] ? { ...u, ...patch } : u));
       return json(route, 200, users.find((u) => u.id === userMatch[1]));
+    }
+
+    // ---- audit log
+    if (path === "/audit") {
+      if (me.role !== "admin") return apiError(route, 403, "forbidden", "this needs the admin role");
+      const text = (q.get("q") ?? "").toLowerCase();
+      const out = fx.audit(now).filter(
+        (e: AuditEntry) =>
+          (!text || `${e.actor}\n${e.subject ?? ""}`.toLowerCase().includes(text)) &&
+          (!q.get("action") || e.action === q.get("action")) &&
+          (!q.get("since") || Date.parse(e.at) >= Date.parse(q.get("since") ?? "")) &&
+          (!q.get("cursor") || e.id < Number(q.get("cursor"))),
+      );
+      const entries = out.slice(0, 6);
+      return json(route, 200, { entries, next_cursor: out.length > 6 ? entries[5]?.id : null });
     }
 
     // ---- reads

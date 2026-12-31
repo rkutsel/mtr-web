@@ -561,7 +561,7 @@ Admins manage accounts on the Users page. Each role includes the ones before it:
 |---|---|
 | Viewer | See agents, targets, paths and route changes |
 | Operator | Also create, change and delete targets, and run live MTRs |
-| Admin | Also manage agents, enrollment tokens and users |
+| Admin | Also manage agents, enrollment tokens and users, and read the audit log |
 
 The server generates each new password and shows it once. A role change applies
 at once. Disabling a user signs them out everywhere and keeps the account;
@@ -570,6 +570,19 @@ last active admin cannot be disabled or given another role.
 
 Accounts from before roles existed become admins when the server is upgraded.
 Earlier releases do not know roles and refuse to start on the upgraded database.
+
+### Audit log
+
+Admins can search the Audit log page for who signed in, failed to sign in, or
+changed a user, enrollment token, agent or target, with the time and address.
+Entries are kept for one year. mtrapp has no way to change or delete them, and the
+database refuses it too, but someone with full access to the database can get
+around that. For a record they cannot alter, send the server's log to another
+host: each entry is also a log line with the target `audit`, except resets made
+with the `reset-password` command.
+
+Releases without the audit log still run on the upgraded database, but record
+nothing.
 
 ### Reset a lost password
 
@@ -848,6 +861,7 @@ only affects UDP traces. ICMP and TCP targets ignore it.
 | Per-hop detail and history | Agent SQLite | 14 days (`MTR_AGENT_RETENTION_DAYS`, pushed to agents) |
 | UI sessions | Postgres | 168 hours (`MTR_SESSION_TTL_HOURS`) |
 | Expired enrollment tokens | Postgres | Deleted 30 days after expiry |
+| Audit log | Postgres `audit_log` | One year, not configurable |
 | Route changes | Postgres `route_changes` | Kept forever. One small row per path change. |
 
 `run_summaries` grows by `agents * targets_per_agent * 86400 / interval_s` rows per

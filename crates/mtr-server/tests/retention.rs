@@ -81,6 +81,16 @@ async fn prunes_old_runs_sessions_and_tokens_but_keeps_route_changes() {
         .await
         .expect("insert token");
     }
+    // An audit entry past its year. The live ones from the setup stay.
+    let audit_before = count(pool, "audit_log").await;
+    assert!(audit_before > 0);
+    sqlx::query(
+        "INSERT INTO audit_log (at, actor, action, details) \
+         VALUES (now() - interval '366 days', 'x', 'sign_in', '{}')",
+    )
+    .execute(pool)
+    .await
+    .expect("insert audit entry");
     let sessions_before = count(pool, "sessions").await;
     let tokens_before = count(pool, "enrollment_tokens").await;
 
@@ -88,6 +98,8 @@ async fn prunes_old_runs_sessions_and_tokens_but_keeps_route_changes() {
     assert_eq!(report.run_summaries, 2);
     assert_eq!(report.sessions, 1);
     assert_eq!(report.enrollment_tokens, 1);
+    assert_eq!(report.audit_log, 1);
+    assert_eq!(count(pool, "audit_log").await, audit_before);
 
     assert_eq!(count(pool, "run_summaries").await, 1);
     assert_eq!(

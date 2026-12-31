@@ -26,6 +26,7 @@ macro_rules! sql {
 pub(crate) use sql;
 
 pub mod agents;
+pub mod audit;
 pub mod targets;
 pub mod telemetry;
 pub mod tokens;

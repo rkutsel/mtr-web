@@ -854,13 +854,15 @@ async fn a_login_verified_before_a_password_change_gets_no_session() {
         .await
         .unwrap()
         .expect("admin");
-    let changed = users::change_password(pool, user.id, &user.password_hash, "new-hash").await;
+    let mut conn = pool.acquire().await.unwrap();
+    let changed = users::change_password(&mut conn, user.id, &user.password_hash, "new-hash").await;
     assert!(changed.unwrap().is_some());
     let expires = Utc::now() + chrono::Duration::hours(1);
-    let stale = users::create_session(pool, b"t", user.id, &user.password_hash, expires).await;
+    let stale = users::create_session(&mut conn, b"t", user.id, &user.password_hash, expires).await;
     assert!(!stale.unwrap());
-    let again = users::change_password(pool, user.id, &user.password_hash, "other").await;
+    let again = users::change_password(&mut conn, user.id, &user.password_hash, "other").await;
     assert!(again.unwrap().is_none(), "a stale change is refused");
+    drop(conn);
     env.finish().await;
 }
 

@@ -4,6 +4,7 @@
  */
 import {
   keepPreviousData,
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
@@ -14,6 +15,8 @@ import { api } from "./client";
 import type {
   Agent,
   AgentPatch,
+  AuditPage,
+  AuditQuery,
   CreatedUser,
   CreatedEnrollmentToken,
   CreateEnrollmentTokenRequest,
@@ -46,6 +49,7 @@ import { rangeSince, type RangeKey } from "../lib/series";
 export const keys = {
   me: ["me"] as const,
   users: ["users"] as const,
+  audit: (query: AuditQuery) => ["audit", query] as const,
   settings: ["settings"] as const,
   overview: ["overview"] as const,
   agents: ["agents"] as const,
@@ -133,6 +137,18 @@ export function useUpdateUser() {
 
 export function useResetUserPassword() {
   return useMutation({ mutationFn: (id: string) => api.post<{ password: string }>(`/users/${id}/password`) });
+}
+
+/** The audit log, newest first, one page at a time. Always fetched anew when opened. */
+export function useAudit(query: AuditQuery, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: keys.audit(query),
+    queryFn: ({ pageParam }) => api.get<AuditPage>("/audit", { ...query, cursor: pageParam }),
+    initialPageParam: null as number | null,
+    getNextPageParam: (last) => last.next_cursor,
+    staleTime: 0,
+    enabled,
+  });
 }
 
 // ---------------------------------------------------------------- fleet
